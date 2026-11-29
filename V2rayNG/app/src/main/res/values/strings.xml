@@ -677,4 +677,8 @@
     <string name="sn_settings_advanced_profiles_sub">Full profile manager with groups and editing</string>
     <string name="sn_loc_backup_sub">reserve key</string>
     <string name="sn_loc_backup_name">Whitelist</string>
+    <string name="sn_news_title">SuperNet news</string>
+    <string name="sn_news_unread">Unread</string>
+    <string name="sn_release_title">What’s new in SuperNet 1.3.14</string>
+    <string name="sn_release_news">Tap the envelope on the home screen to read news. A dot shows when a message is unread. You can open a message again after reading it.</string>
 </resources>

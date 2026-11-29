@@ -28,6 +28,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.v2ray.ang.R
 import com.v2ray.ang.ui.compose.SnBlack
@@ -72,6 +75,11 @@ fun HomeScreen(
 ) {
     val state by homeViewModel.uiState.collectAsStateWithLifecycle()
 
+    var inboxOpen by rememberSaveable { mutableStateOf(false) }
+    LifecycleResumeEffect(isRunning) {
+        homeViewModel.watchNews(isRunning)
+        onPauseOrDispose { homeViewModel.stopWatchingNews() }
+    }
     LaunchedEffect(selectedGuid) { homeViewModel.onSelectionChanged(selectedGuid) }
     LaunchedEffect(isRunning) {
         homeViewModel.onRunningChanged(isRunning)
@@ -146,6 +154,8 @@ fun HomeScreen(
                     style = onBgShadow,
                 )
             }
+            SnInboxButton(state.inbox.hasUnread) { inboxOpen = true }
+            Spacer(Modifier.size(6.dp))
             Surface(
                 onClick = onOpenSettings,
                 shape = CircleShape,
@@ -161,6 +171,10 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+
+        if (inboxOpen) {
+            SnInboxDialog(state.inbox, homeViewModel::readNews) { inboxOpen = false }
         }
 
         // ── Баннер обновления (SuperNet 1.3.6) ──

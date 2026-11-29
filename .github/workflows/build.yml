@@ -10,6 +10,7 @@ on:
     branches:
       - master
       - supernet/1.3.13-live-themes
+      - supernet/1.3.14-inbox
 
 permissions:
   contents: write
@@ -221,11 +222,30 @@ jobs:
         chmod 755 gradlew
         ./gradlew assemblePlaystoreRelease
 
+    - name: Test SuperNet news
+      if: github.ref_name == 'supernet/1.3.14-inbox'
+      working-directory: V2rayNG
+      run: ./gradlew :app:testPlaystoreDebugUnitTest --tests 'com.v2ray.ang.handler.SnNewsTest'
+
     - name: Verify signature (must be CN=SuperNet, not Android Debug)
       run: |
         APK=$(ls ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/playstore/release/*arm64-v8a*.apk | head -1)
         echo "APK: $APK"
         keytool -printcert -jarfile "$APK" | head -5
+
+    - name: Verify SuperNet 1.3.14 arm64 package and signer
+      if: github.ref_name == 'supernet/1.3.14-inbox'
+      shell: bash
+      run: |
+        set -euo pipefail
+        apk=V2rayNG/app/build/outputs/apk/playstore/release/SuperNet_1.3.14_arm64-v8a.apk
+        tools="$ANDROID_HOME/build-tools/37.0.0"
+        "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/supernet-signers.txt"
+        grep -Fx 'Signer #1 certificate SHA-256 digest: 2c882b78ec03386963b9cc0f20a75e4528551642ee9b6f464c7ad8cccd60dbe6' "$RUNNER_TEMP/supernet-signers.txt"
+        "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/supernet-badging.txt"
+        grep -E "^package: name='com.supernet.app' versionCode='4000019' versionName='1[.]3[.]14'" "$RUNNER_TEMP/supernet-badging.txt"
+        grep -Eq "^native-code: +'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/supernet-badging.txt"
+        sha256sum "$apk"
 
     - name: Upload arm64-v8a APK
       uses: actions/upload-artifact@v7

@@ -3,9 +3,13 @@ package com.v2ray.ang.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.v2ray.ang.AngApplication
+import com.v2ray.ang.R
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.handler.MmkvManager
+import com.v2ray.ang.handler.SnInbox
+import com.v2ray.ang.handler.SnBulletin
+import com.v2ray.ang.handler.SnNews
 import com.v2ray.ang.handler.SnAccountManager
 import com.v2ray.ang.handler.SnThemeManager
 import com.v2ray.ang.handler.SnUpdateManager
@@ -29,6 +33,7 @@ import kotlinx.coroutines.withContext
  */
 data class HomeUiState(
     val selectedName: String = "",
+    val inbox: SnInbox = SnInbox(),
     val selectedIsBackup: Boolean = false,
     val backupAvailable: Boolean = false,
     val stats: SnAccountManager.Stats? = null,
@@ -117,6 +122,50 @@ class HomeViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             MmkvManager.encodeSettings(AppConfig.PREF_SN_DECOR_ON, if (enabled) "1" else "0")
         }
+    }
+
+    private var newsJob: Job? = null
+    private val readThisSession = mutableSetOf<String>()
+
+    fun watchNews(viaCore: Boolean) {
+        stopWatchingNews()
+        newsJob = viewModelScope.launch {
+            val app = AngApplication.application
+            val release = SnBulletin(SnNews.RELEASE_ID, app.getString(R.string.sn_release_title), app.getString(R.string.sn_release_news))
+            val cached = withContext(Dispatchers.IO) { SnNews.cached() }
+            val saved = withContext(Dispatchers.Default) { cached?.let(SnNews::parse) }.orEmpty()
+            showNews(SnNews.withRelease(saved, release))
+            while (true) {
+                val raw = withContext(Dispatchers.IO) { SnNews.fetch(viaCore) }
+                val fresh = withContext(Dispatchers.Default) { raw?.let(SnNews::parse) }
+                if (raw != null && fresh != null) {
+                    showNews(SnNews.withRelease(fresh, release))
+                    withContext(Dispatchers.IO) { SnNews.save(raw) }
+                }
+                delay(300_000L)
+            }
+        }
+    }
+
+    private suspend fun showNews(items: List<SnBulletin>) {
+        val saved = withContext(Dispatchers.IO) {
+            items.map { it.id }.filter(SnNews::isRead).toSet()
+        }
+        _uiState.update { it.copy(inbox = SnInbox(items, saved + readThisSession)) }
+    }
+
+    fun stopWatchingNews() {
+        newsJob?.cancel()
+        newsJob = null
+    }
+
+    fun readNews(id: String) {
+        val current = uiState.value.inbox
+        val next = current.read(id)
+        if (next === current) return
+        readThisSession.add(id)
+        _uiState.update { it.copy(inbox = it.inbox.read(id)) }
+        viewModelScope.launch(Dispatchers.IO) { SnNews.markRead(id) }
     }
 
     private var themeChecked = false

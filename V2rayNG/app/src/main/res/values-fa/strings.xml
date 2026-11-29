@@ -551,4 +551,8 @@
     <string name="connection_test_empty_message">جزئیاتی در دسترس نیست</string>
     <string name="value_unknown">ناشناخته</string>
 
+    <string name="sn_news_title">اخبار SuperNet</string>
+    <string name="sn_news_unread">خوانده‌نشده</string>
+    <string name="sn_release_title">تازه‌های SuperNet 1.3.14</string>
+    <string name="sn_release_news">برای خواندن خبرها روی پاکت در صفحهٔ اصلی بزنید. نقطه نشان می‌دهد که پیام خوانده‌نشده دارید. می‌توانید پیام‌های خوانده‌شده را دوباره باز کنید.</string>
 </resources>
