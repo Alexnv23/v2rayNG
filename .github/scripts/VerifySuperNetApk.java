@@ -11,6 +11,10 @@ class VerifySuperNetApk {
             "2c882b78ec03386963b9cc0f20a75e4528551642ee9b6f464c7ad8cccd60dbe6";
 
     public static void main(String[] args) throws Exception {
+        if (args.length < 1 || args.length > 2 || (args.length == 2 && !"arm64-v8a".equals(args[1]))) {
+            throw new IllegalArgumentException("Usage: VerifySuperNetApk APK [arm64-v8a]");
+        }
+        var requiredAbis = args.length == 2 ? List.of(args[1]) : List.of("armeabi-v7a", "arm64-v8a", "x86", "x86_64");
         File apk = new File(args[0]);
         var result = new ApkVerifier.Builder(apk).build().verify();
         if (!result.isVerified()) {
@@ -26,7 +30,7 @@ class VerifySuperNetApk {
             fail("Unexpected APK signer: " + fingerprint);
         }
         try (ZipFile archive = new ZipFile(apk)) {
-            for (String abi : List.of("armeabi-v7a", "arm64-v8a", "x86", "x86_64")) {
+            for (String abi : requiredAbis) {
                 for (String library : List.of("libgojni.so", "libhev-socks5-tunnel.so", "libhevsockstun.so")) {
                     String path = "lib/" + abi + "/" + library;
                     ZipEntry entry = archive.getEntry(path);
@@ -36,7 +40,7 @@ class VerifySuperNetApk {
                 }
             }
         }
-        System.out.println("Verified SuperNet certificate " + fingerprint + " and all four ABIs.");
+        System.out.println("Verified SuperNet certificate " + fingerprint + " and libraries for " + requiredAbis);
     }
 
     private static void fail(String message) {
