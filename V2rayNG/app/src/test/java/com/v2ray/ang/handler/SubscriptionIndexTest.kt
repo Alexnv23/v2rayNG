@@ -12,6 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
+import org.mockito.MockMakers
+import org.mockito.Mockito
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
@@ -160,7 +162,8 @@ class SubscriptionIndexTest {
 
     companion object {
         private val main: MMKV = mock()
-        private val subs: MMKV = mock()
+        // A subclass mock can override MMKV's native lock and unlock methods on the JVM.
+        private val subs: MMKV = Mockito.mock(MMKV::class.java, Mockito.withSettings().mockMaker(MockMakers.SUBCLASS))
         private val settings: MMKV = mock()
 
         @BeforeClass
