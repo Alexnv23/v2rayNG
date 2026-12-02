@@ -12,6 +12,7 @@ import com.tencent.mmkv.MMKV
 import com.tencent.mmkv.MMKVHandler
 import com.tencent.mmkv.MMKVLogLevel
 import com.tencent.mmkv.MMKVRecoverStrategic
+import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID
 import com.v2ray.ang.AppConfig.PREF_IS_BOOTED
 import com.v2ray.ang.AppConfig.PREF_ROUTING_RULESET
@@ -19,6 +20,7 @@ import com.v2ray.ang.AppConfig.TAG
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.dto.entities.AssetUrlCache
 import com.v2ray.ang.dto.entities.AssetUrlItem
+import com.v2ray.ang.dto.entities.PerAppProxySettings
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.dto.entities.RulesetItem
 import com.v2ray.ang.dto.entities.ServerAffiliationInfo
@@ -49,6 +51,7 @@ object MmkvManager {
     private const val KEY_SUB_SERVER_PREFIX = "SUB_SERVERS_"
     private const val KEY_SUB_IDS = "SUB_IDS"
     private const val KEY_WEBDAV_CONFIG = "WEBDAV_CONFIG"
+    private const val KEY_MANUAL_PER_APP_PROXY = "manual_per_app_proxy"
 
     private val recoveryHandler = object : MMKVHandler {
         override fun onMMKVCRCCheckFail(mmapID: String) =
@@ -620,6 +623,15 @@ object MmkvManager {
 
     //region Subscriptions
 
+    private inline fun <T> withSubscriptionLock(block: () -> T): T = synchronized(subStorage) {
+        subStorage.lock()
+        try {
+            block()
+        } finally {
+            subStorage.unlock()
+        }
+    }
+
     private fun getSubscriptionId(subscriptionId: String?): String {
         return subscriptionId?.ifEmpty { DEFAULT_SUBSCRIPTION_ID } ?: DEFAULT_SUBSCRIPTION_ID
     }
@@ -662,7 +674,7 @@ object MmkvManager {
      *
      * @param subid The subscription ID.
      */
-    fun removeSubscription(subid: String) {
+    fun removeSubscription(subid: String) = withSubscriptionLock {
         subStorage.remove(subid)
         val subsList = decodeSubsList()
         subsList.remove(subid)
@@ -677,9 +689,25 @@ object MmkvManager {
      * @param guid The subscription GUID.
      * @param subItem The subscription item.
      */
-    fun encodeSubscription(guid: String, subItem: SubscriptionItem) {
+    fun encodeSubscription(guid: String, subItem: SubscriptionItem): Unit = withSubscriptionLock {
         val key = guid.ifBlank { Utils.getUuid() }
-        subStorage.encode(key, JsonUtil.toJson(subItem))
+        val previous = decodeSubscription(key)
+        val existing = previous?.takeIf { it.url == subItem.url }
+        // Settings screens can save an older copy while a refresh is in flight.
+        val item = subItem.copy(
+            subscriptionBypassPackages = existing?.subscriptionBypassPackages,
+            subscriptionBypassSourceHash = existing?.subscriptionBypassSourceHash,
+            subscriptionUrlRevision = when {
+                previous == null -> 0
+                existing != null -> existing.subscriptionUrlRevision
+                else -> previous.subscriptionUrlRevision + 1
+            },
+            lastUpdated = maxOf(subItem.lastUpdated, existing?.lastUpdated ?: -1),
+        )
+        if (!subStorage.encode(key, JsonUtil.toJson(item))) {
+            Log.e(TAG, "Failed to save subscription settings")
+            return@withSubscriptionLock
+        }
 
         val subsList = decodeSubsList()
         if (!subsList.contains(key)) {
@@ -688,15 +716,51 @@ object MmkvManager {
         }
     }
 
+    /** Update the worker clock without writing back a stale copy of the subscription settings. */
+    internal fun touchSubscription(guid: String): Boolean = withSubscriptionLock {
+        val item = decodeSubscription(guid) ?: return@withSubscriptionLock false
+        item.lastUpdated = maxOf(item.lastUpdated, System.currentTimeMillis())
+        subStorage.encode(guid, JsonUtil.toJson(item))
+    }
+
+    /** Publish validated rules and profiles only for the subscription that initiated this fetch. */
+    internal fun applySubscriptionRefresh(
+        snapshot: SubscriptionCache,
+        bypassHeaders: List<String>?,
+        saveProfiles: () -> Unit,
+    ): Boolean = withSubscriptionLock {
+        val current = decodeSubscription(snapshot.guid) ?: return@withSubscriptionLock false
+        val requested = snapshot.subscription
+        if (!current.enabled || current.url != requested.url || current.addedTime != requested.addedTime ||
+            current.subscriptionUrlRevision != requested.subscriptionUrlRevision ||
+            current.lastUpdated != requested.lastUpdated || current.filter != requested.filter ||
+            current.requestHeaders != requested.requestHeaders || current.userAgent != requested.userAgent ||
+            current.allowInsecureUrl != requested.allowInsecureUrl
+        ) return@withSubscriptionLock false
+
+        val packages = SnSubscriptionBypass.packagesForRefresh(current, bypassHeaders)
+        val refreshed = SnSubscriptionBypass.withPackages(current, packages)
+        refreshed.lastUpdated = maxOf(System.currentTimeMillis(), current.lastUpdated + 1)
+        // Check the metadata write before replacing working profiles. Restore it if profile storage fails.
+        requireStorageWrite(subStorage.encode(snapshot.guid, JsonUtil.toJson(refreshed)), "Failed to save subscription rules")
+        try {
+            saveProfiles()
+        } catch (e: Exception) {
+            requireStorageWrite(subStorage.encode(snapshot.guid, JsonUtil.toJson(current)), "Failed to restore subscription rules")
+            throw e
+        }
+        true
+    }
+
     /**
      * Decodes the subscription.
      *
      * @param subscriptionId The subscription ID.
      * @return The subscription item.
      */
-    fun decodeSubscription(subscriptionId: String): SubscriptionItem? {
-        val json = subStorage.decodeString(subscriptionId) ?: return null
-        return JsonUtil.fromJsonSafe(json, SubscriptionItem::class.java)
+    fun decodeSubscription(subscriptionId: String): SubscriptionItem? = synchronized(subStorage) {
+        val json = subStorage.decodeString(subscriptionId) ?: return@synchronized null
+        JsonUtil.fromJsonSafe(json, SubscriptionItem::class.java)
     }
 
     /**
@@ -954,6 +1018,30 @@ object MmkvManager {
      */
     fun decodeSettingsStringSet(key: String): MutableSet<String>? {
         return settingsStorage.decodeStringSet(key)
+    }
+
+    internal fun readManualPerAppSettings(storage: MMKV = settingsStorage): PerAppProxySettings? {
+        val json = storage.decodeString(KEY_MANUAL_PER_APP_PROXY)
+        if (json != null) {
+            // An explicit return to automatic routing must also supersede settings from older installs.
+            if (json == "null") return null
+            return JsonUtil.fromJsonSafe(json, PerAppProxySettings::class.java) ?: PerAppProxySettings()
+        }
+        // An explicitly disabled switch or cleared package set in an older install is a manual choice.
+        fun legacySwitch(key: String): Boolean? = if (storage.containsKey(key)) storage.decodeBool(key, false) else null
+        val packages = if (storage.containsKey(AppConfig.PREF_PER_APP_PROXY_SET)) {
+            storage.decodeStringSet(AppConfig.PREF_PER_APP_PROXY_SET).orEmpty()
+        } else null
+        return PerAppProxySettings.fromLegacy(
+            enabled = legacySwitch(AppConfig.PREF_PER_APP_PROXY),
+            bypass = legacySwitch(AppConfig.PREF_BYPASS_APPS),
+            packages = packages,
+        )
+    }
+
+    internal fun writeManualPerAppSettings(settings: PerAppProxySettings?, storage: MMKV = settingsStorage): Boolean {
+        // Both the UI and the VPN daemon must observe all three choices from the same edit.
+        return storage.encode(KEY_MANUAL_PER_APP_PROXY, JsonUtil.toJson(settings))
     }
 
 

@@ -227,6 +227,16 @@ jobs:
       working-directory: V2rayNG
       run: ./gradlew :app:testPlaystoreDebugUnitTest --tests 'com.v2ray.ang.handler.SnNewsTest'
 
+    - name: Test Android subscription routing
+      if: github.ref_name == 'supernet/android-subscription-bypass'
+      working-directory: V2rayNG
+      run: |
+        ./gradlew :app:testPlaystoreDebugUnitTest \
+          --tests 'com.v2ray.ang.handler.SnSubscriptionBypassTest' \
+          --tests 'com.v2ray.ang.handler.SubscriptionIndexTest' \
+          --tests 'com.v2ray.ang.handler.PerAppProxySettingsTest'
+        ./gradlew :app:testPlaystoreDebugUnitTest :app:compilePlaystoreDebugKotlin
+
     - name: Verify signature (must be CN=SuperNet, not Android Debug)
       run: |
         APK=$(ls ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/playstore/release/*arm64-v8a*.apk | head -1)
@@ -234,7 +244,7 @@ jobs:
         keytool -printcert -jarfile "$APK" | head -5
 
     - name: Verify SuperNet 1.3.14 arm64 package and signer
-      if: github.ref_name == 'supernet/1.3.14-inbox'
+      if: github.ref_name == 'supernet/1.3.14-inbox' || github.ref_name == 'supernet/android-subscription-bypass'
       shell: bash
       run: |
         set -euo pipefail

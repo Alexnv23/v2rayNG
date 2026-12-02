@@ -35,4 +35,7 @@ interface ServiceControl {
      * @return True if the networks were accepted.
      */
     fun setUnderlyingNetworks(networks: Array<Network>?): Boolean = false
+
+    /** VPN package rules belong to the established interface and can only change on a full restart. */
+    fun canReuseInterfaceFor(profileGuid: String?): Boolean = true
 }

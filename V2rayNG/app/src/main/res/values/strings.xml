@@ -681,4 +681,5 @@
     <string name="sn_news_unread">Unread</string>
     <string name="sn_release_title">What’s new in SuperNet 1.3.14</string>
     <string name="sn_release_news">Tap the envelope on the home screen to read news. A dot shows when a message is unread. You can open a message again after reading it.</string>
+    <string name="per_app_use_subscription">Use subscription settings</string>
 </resources>

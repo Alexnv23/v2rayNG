@@ -683,4 +683,5 @@
     <string name="sn_news_unread">Не прочитано</string>
     <string name="sn_release_title">Что нового в SuperNet 1.3.14</string>
     <string name="sn_release_news">На главном экране появился конверт. Точка на нём означает, что есть непрочитанная новость. Нажмите на конверт и выберите сообщение. К прочитанной новости можно вернуться позже.</string>
+    <string name="per_app_use_subscription">Использовать настройки подписки</string>
 </resources>

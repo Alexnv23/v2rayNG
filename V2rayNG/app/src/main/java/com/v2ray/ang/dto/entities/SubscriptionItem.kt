@@ -14,5 +14,8 @@ data class SubscriptionItem(
     var allowInsecureUrl: Boolean = false,
     var userAgent: String? = null,
     var requestHeaders: String? = null,
+    val subscriptionBypassPackages: Set<String>? = null,
+    val subscriptionBypassSourceHash: String? = null,
+    val subscriptionUrlRevision: Long = 0,
 )
 

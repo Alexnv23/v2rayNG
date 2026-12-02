@@ -555,4 +555,5 @@
     <string name="sn_news_unread">Chưa đọc</string>
     <string name="sn_release_title">Có gì mới trong SuperNet 1.3.14</string>
     <string name="sn_release_news">Chạm vào phong bì trên màn hình chính để đọc tin. Dấu chấm cho biết có tin chưa đọc. Bạn có thể mở lại những tin đã đọc.</string>
+    <string name="per_app_use_subscription">Dùng cài đặt của gói đăng ký</string>
 </resources>

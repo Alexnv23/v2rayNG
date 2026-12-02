@@ -555,4 +555,5 @@
     <string name="sn_news_unread">অপঠিত</string>
     <string name="sn_release_title">SuperNet 1.3.14-এ নতুন</string>
     <string name="sn_release_news">খবর পড়তে হোম স্ক্রিনে খামের চিহ্নে ট্যাপ করুন। অপঠিত বার্তা থাকলে একটি বিন্দু দেখা যায়। পড়ার পরেও বার্তাটি আবার খুলতে পারবেন।</string>
+    <string name="per_app_use_subscription">সাবস্ক্রিপশনের সেটিংস ব্যবহার করুন</string>
 </resources>

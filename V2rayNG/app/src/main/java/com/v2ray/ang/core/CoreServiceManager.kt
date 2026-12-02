@@ -83,7 +83,7 @@ object CoreServiceManager {
      * `registerReceiver(Context, BroadcastReceiver, IntentFilter, int)`.
      * Starts the V2Ray core service.
      */
-    fun startCoreLoop(vpnInterface: ParcelFileDescriptor?): Boolean {
+    fun startCoreLoop(vpnInterface: ParcelFileDescriptor?, vpnProfileGuid: String? = null): Boolean {
         if (isRunning()) {
             LogUtil.w(AppConfig.TAG, "StartCore-Manager: Core already running")
             return false
@@ -96,7 +96,8 @@ object CoreServiceManager {
         }
 
         try {
-            doStartCoreLoop(service, vpnInterface)
+            val guid = if (vpnInterface == null) MmkvManager.getSelectServer() else vpnProfileGuid
+            doStartCoreLoop(service, vpnInterface, guid)
             return true
         } catch (e: Exception) {
             val message = e.message?.takeUnless { it.isBlank() } ?: e.javaClass.simpleName
@@ -108,7 +109,7 @@ object CoreServiceManager {
     }
 
     @Throws(Exception::class)
-    private fun doStartCoreLoop(service: Service, vpnInterface: ParcelFileDescriptor?) {
+    private fun doStartCoreLoop(service: Service, vpnInterface: ParcelFileDescriptor?, profileGuid: String?) {
         val mFilter = IntentFilter(AppConfig.BROADCAST_ACTION_SERVICE)
         mFilter.addAction(Intent.ACTION_SCREEN_ON)
         mFilter.addAction(Intent.ACTION_SCREEN_OFF)
@@ -116,7 +117,7 @@ object CoreServiceManager {
         ContextCompat.registerReceiver(service, mMsgReceive, mFilter, Utils.receiverFlags())
 
         currentVpnInterface = vpnInterface
-        launchCore(service, vpnInterface)
+        launchCore(service, vpnInterface, profileGuid)
         // SuperNet: момент старта подключения — источник правды для таймера на главной.
         // Пишет сервис (а не экран), чтобы перезапуск/убийство приложения не сбрасывали отсчёт.
         // Только первичный старт: reload при смене сети идёт мимо (launchCore(isReload = true)).
@@ -125,8 +126,8 @@ object CoreServiceManager {
     }
 
     @Throws(Exception::class)
-    private fun launchCore(service: Service, vpnInterface: ParcelFileDescriptor?, isReload: Boolean = false) {
-        val guid = MmkvManager.getSelectServer() ?: error("No server selected")
+    private fun launchCore(service: Service, vpnInterface: ParcelFileDescriptor?, profileGuid: String?, isReload: Boolean = false) {
+        val guid = profileGuid ?: error("No server selected")
         val config = MmkvManager.decodeServerConfig(guid) ?: error("Failed to decode server config")
 
         LogUtil.i(AppConfig.TAG, "StartCore-Manager: Starting core loop for ${config.remarks}")
@@ -278,12 +279,17 @@ object CoreServiceManager {
 
         return try {
             val tunFd = currentVpnInterface
+            val guid = MmkvManager.getSelectServer()
+            if (tunFd != null && serviceControl?.get()?.canReuseInterfaceFor(guid) == false) {
+                LauncherManager.restartService(service)
+                return false
+            }
 
             isReloading = true
             LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core reload start...")
 
             coreController.stopLoop()
-            launchCore(service, tunFd, isReload = true)
+            launchCore(service, tunFd, guid, isReload = true)
 
             LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core reload finished")
             true

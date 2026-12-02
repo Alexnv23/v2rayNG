@@ -12,6 +12,7 @@ import com.v2ray.ang.AppConfig.GEOSITE_PRIVATE
 import com.v2ray.ang.AppConfig.TAG_DIRECT
 import com.v2ray.ang.AppConfig.VPN
 import com.v2ray.ang.dto.V2rayConfig
+import com.v2ray.ang.dto.entities.PerAppProxySettings
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.dto.entities.RulesetItem
 import com.v2ray.ang.dto.entities.SubscriptionItem
@@ -424,6 +425,17 @@ object SettingsManager {
     fun isVpnMode(): Boolean {
         val mode = MmkvManager.decodeSettingsString(AppConfig.PREF_MODE)
         return mode == null || mode == VPN
+    }
+
+    fun perAppProxySettings(
+        vpnProfileGuid: String?,
+        manual: PerAppProxySettings? = MmkvManager.readManualPerAppSettings(),
+    ): PerAppProxySettings {
+        return PerAppProxySettings.resolve(
+            manual = manual,
+            selectedProfile = { vpnProfileGuid?.let(::decodeServerConfig) },
+            subscriptionPackages = { id -> decodeSubscription(id)?.let(SnSubscriptionBypass::currentPackages).orEmpty() },
+        )
     }
 
     /**

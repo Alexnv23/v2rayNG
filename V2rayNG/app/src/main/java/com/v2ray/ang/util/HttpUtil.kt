@@ -5,6 +5,7 @@ import com.v2ray.ang.AppConfig.LOOPBACK
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.dto.UrlContentRequest
 import com.v2ray.ang.handler.SnDeviceInfo
+import com.v2ray.ang.handler.SnSubscriptionBypass
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -135,23 +136,17 @@ object HttpUtil {
         return null
     }
 
-    /**
-     * Retrieves the content of a URL as a string with a custom User-Agent header.
-     *
-     * @param url The URL to fetch content from.
-     * @param timeout The timeout value in milliseconds.
-     * @param httpPort The HTTP port to use.
-     * @return The content of the URL as a string.
-     * @throws IOException If an I/O error occurs.
-     */
+    internal data class SubscriptionResponse(val content: String, val bypassHeaders: List<String>?)
+
+    /** Retrieves subscription content. Only the original SuperNet endpoint may supply application rules. */
     @Throws(IOException::class)
-    fun getUrlContentWithUserAgent(request: UrlContentRequest): String {
-        var currentUrl = request.url
+    internal fun getUrlContentWithUserAgent(request: UrlContentRequest): SubscriptionResponse {
+        var currentUrl = request.url ?: throw IOException("Missing subscription URL")
+        val requests = mutableListOf<Request>()
         var redirects = 0
         val maxRedirects = 3
 
         while (redirects++ < maxRedirects) {
-            if (currentUrl == null) continue
             val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false)
             val finalUserAgent = if (request.userAgent.isNullOrBlank()) {
                 "SuperNet/${BuildConfig.VERSION_NAME}"
@@ -170,7 +165,6 @@ object HttpUtil {
 
             val headersMap = JsonUtil.parseHeadersToMap(request.requestHeaders)
             for ((key, value) in headersMap) {
-                LogUtil.d(AppConfig.TAG, "Adding custom header: $key = $value")
                 try {
                     requestBuilder.header(key, value)
                 } catch (_: IllegalArgumentException) {
@@ -183,7 +177,9 @@ object HttpUtil {
                 requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
             }
 
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            val httpRequest = requestBuilder.build()
+            requests.add(httpRequest)
+            client.newCall(httpRequest).execute().use { response ->
                 when {
                     response.isRedirect -> {
                         val location = response.header("Location")
@@ -191,14 +187,13 @@ object HttpUtil {
                             throw IOException("Redirect location not found")
                         }
                         currentUrl = resolveLocation(currentUrl, location)
-                        if (currentUrl.isNullOrEmpty()) {
-                            throw IOException("Failed to resolve redirect location")
-                        }
+                            ?: throw IOException("Failed to resolve redirect location")
                         continue
                     }
 
                     response.isSuccessful -> {
-                        return response.body?.string() ?: ""
+                        val bypassHeaders = SnSubscriptionBypass.responseHeaders(requests, response.code, response.headers)
+                        return SubscriptionResponse(response.body?.string().orEmpty(), bypassHeaders)
                     }
 
                     else -> {

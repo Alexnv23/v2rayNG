@@ -17,6 +17,7 @@ import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.core.CoreServiceManager
+import com.v2ray.ang.dto.entities.PerAppProxySettings
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.NotificationManager
@@ -30,6 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 @SuppressLint("VpnServicePolicy")
 class CoreVpnService : VpnService(), ServiceControl {
     private lateinit var mInterface: ParcelFileDescriptor
+    private var vpnProfileGuid: String? = null
+    private var vpnAppSettings: PerAppProxySettings? = null
     private var isRunning = false
     private var tun2SocksService: Tun2SocksControl? = null
     private val isStartingLock = AtomicBoolean(false)
@@ -106,7 +109,7 @@ class CoreVpnService : VpnService(), ServiceControl {
             LogUtil.e(AppConfig.TAG, "StartCore-VPN: Interface not initialized")
             return
         }
-        if (!CoreServiceManager.startCoreLoop(mInterface)) {
+        if (!CoreServiceManager.startCoreLoop(mInterface, vpnProfileGuid)) {
             LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to start core loop")
             stopAllService()
             return
@@ -127,6 +130,9 @@ class CoreVpnService : VpnService(), ServiceControl {
     override fun setUnderlyingNetworks(networks: Array<Network>?): Boolean {
         return super<VpnService>.setUnderlyingNetworks(networks)
     }
+
+    override fun canReuseInterfaceFor(profileGuid: String?): Boolean =
+        vpnAppSettings == SettingsManager.perAppProxySettings(profileGuid)
 
     override fun attachBaseContext(newBase: Context?) {
         val context = newBase?.let(AppLocaleManager::localizedContext)
@@ -164,6 +170,7 @@ class CoreVpnService : VpnService(), ServiceControl {
         configureNetworkSettings(builder)
 
         // Configure app-specific settings (session name and per-app proxy)
+        vpnProfileGuid = MmkvManager.getSelectServer()
         configurePerAppProxy(builder)
 
         // Close the old interface since the parameters have been changed
@@ -264,36 +271,17 @@ class CoreVpnService : VpnService(), ServiceControl {
      * @param builder The VPN Builder to configure.
      */
     private fun configurePerAppProxy(builder: Builder) {
-        val selfPackageName = BuildConfig.APPLICATION_ID
-
-        // If per-app proxy is not enabled, disallow the VPN service's own package and return
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY) == false) {
-            builder.addDisallowedApplication(selfPackageName)
-            return
-        }
-
-        // If no apps are selected, disallow the VPN service's own package and return
-        val apps = MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET)
-        if (apps.isNullOrEmpty()) {
-            builder.addDisallowedApplication(selfPackageName)
-            return
-        }
-
-        val bypassApps = MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS)
-        // Handle the VPN service's own package according to the mode
-        if (bypassApps) apps.add(selfPackageName) else apps.remove(selfPackageName)
-
-        apps.forEach {
+        val settings = SettingsManager.perAppProxySettings(vpnProfileGuid)
+        vpnAppSettings = settings
+        settings.vpnPackages(BuildConfig.APPLICATION_ID).forEach { packageName ->
             try {
-                if (bypassApps) {
-                    // In bypass mode, disallow the selected apps
-                    builder.addDisallowedApplication(it)
+                if (settings.useVpnAllowlist) {
+                    builder.addAllowedApplication(packageName)
                 } else {
-                    // In proxy mode, only allow the selected apps
-                    builder.addAllowedApplication(it)
+                    builder.addDisallowedApplication(packageName)
                 }
-            } catch (e: PackageManager.NameNotFoundException) {
-                LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to configure app", e)
+            } catch (_: PackageManager.NameNotFoundException) {
+                // Subscription and manual lists can include apps not installed on this device.
             }
         }
     }

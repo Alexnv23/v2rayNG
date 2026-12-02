@@ -2,9 +2,12 @@ package com.v2ray.ang.ui.perappproxy
 
 import android.app.Application
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.R
 import com.v2ray.ang.dto.AppInfo
 import com.v2ray.ang.dto.UrlContentRequest
+import com.v2ray.ang.dto.entities.PerAppProxySettings
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
@@ -16,9 +19,11 @@ import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Collator
 
@@ -28,23 +33,15 @@ import java.text.Collator
  */
 class PerAppProxyViewModel(application: Application) : BaseViewModel(application) {
 
-    // Blacklist (apps to be proxied or bypassed)
-    private val _blacklist = MutableStateFlow(loadBlacklist())
-    val blacklist: StateFlow<Set<String>> = _blacklist.asStateFlow()
+    private val _settings = MutableStateFlow<PerAppProxySettings?>(null)
+    val settings: StateFlow<PerAppProxySettings?> = _settings.asStateFlow()
+    private val _canUseSubscription = MutableStateFlow(false)
+    val canUseSubscription: StateFlow<Boolean> = _canUseSubscription.asStateFlow()
+    private var lastWrite: Job? = null
 
     // UI states
     private val _displayedApps = MutableStateFlow<List<AppInfo>>(emptyList())
     val displayedApps: StateFlow<List<AppInfo>> = _displayedApps.asStateFlow()
-
-    private val _perAppProxyEnabled = MutableStateFlow(
-        MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY, false)
-    )
-    val perAppProxyEnabled: StateFlow<Boolean> = _perAppProxyEnabled.asStateFlow()
-
-    private val _bypassApps = MutableStateFlow(
-        MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS, false)
-    )
-    val bypassApps: StateFlow<Boolean> = _bypassApps.asStateFlow()
 
     // Cached full list for filtering
     private var appsAll: List<AppInfo>? = null
@@ -53,40 +50,51 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
 
     // Blacklist operations
     fun toggle(packageName: String) {
-        val currentSelection = _blacklist.value
-        val newSelection = if (packageName in currentSelection) {
-            currentSelection - packageName
-        } else {
-            currentSelection + packageName
+        editSettings { settings ->
+            val packages = settings.packages
+            settings.copy(packages = if (packageName in packages) packages - packageName else packages + packageName)
         }
-        replaceBlacklist(newSelection)
-        SettingsChangeManager.makeRestartService()
     }
 
-    private fun loadBlacklist(): Set<String> {
-        return MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET)?.toSet() ?: emptySet()
+    private fun selectedVpnGuid(): String? {
+        return if (SettingsManager.isVpnMode() && !SettingsManager.isRootMode()) MmkvManager.getSelectServer() else null
     }
 
-    private fun replaceBlacklist(newBlacklist: Set<String>) {
-        if (newBlacklist == _blacklist.value) return
+    fun useSubscriptionSettings() = editSettings { null }
 
-        _blacklist.value = newBlacklist
-        MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY_SET, newBlacklist.toMutableSet())
+    private fun editSettings(transform: (PerAppProxySettings) -> PerAppProxySettings?) {
+        val previousWrite = lastWrite
+        lastWrite = viewModelScope.launch {
+            previousWrite?.join()
+            val current = _settings.value ?: return@launch
+            try {
+                val updated = withContext(Dispatchers.Default) { transform(current) }
+                val effective = withContext(Dispatchers.IO) {
+                    check(MmkvManager.writeManualPerAppSettings(updated)) { "Settings write failed" }
+                    updated ?: SettingsManager.perAppProxySettings(selectedVpnGuid())
+                }
+                _settings.value = effective
+                if (effective != current) SettingsChangeManager.makeRestartService()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LogUtil.e(AppConfig.TAG, "PerAppProxy: failed to save settings", e)
+                toastError(R.string.toast_failure)
+            }
+        }
+    }
+
+    suspend fun awaitPendingEdits() {
+        lastWrite?.join()
     }
 
     // Per‑app proxy switch
     fun setPerAppProxyEnabled(enabled: Boolean) {
-        if (_perAppProxyEnabled.value != enabled) {
-            _perAppProxyEnabled.value = enabled
-            MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY, enabled)
-        }
+        editSettings { it.copy(enabled = enabled) }
     }
 
     fun setBypassAppsEnabled(enabled: Boolean) {
-        if (_bypassApps.value != enabled) {
-            _bypassApps.value = enabled
-            MmkvManager.encodeSettings(AppConfig.PREF_BYPASS_APPS, enabled)
-        }
+        editSettings { it.copy(bypass = enabled) }
     }
 
     // Load and filter apps
@@ -97,6 +105,13 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
         isAppListLoading = true
         launchLoading {
             try {
+                val (settings, hasSubscriptionRules) = withContext(Dispatchers.IO) {
+                    val guid = selectedVpnGuid()
+                    val automatic = SettingsManager.perAppProxySettings(guid, manual = null)
+                    (MmkvManager.readManualPerAppSettings() ?: automatic) to automatic.enabled
+                }
+                _canUseSubscription.value = hasSubscriptionRules
+                _settings.value = settings
                 val apps = withContext(Dispatchers.IO) {
                     val list = AppManagerUtil.loadNetworkAppList(applicationContext)
                     sortApps(list)
@@ -107,6 +122,7 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
                 throw e
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.ANG_PACKAGE, "Error loading apps", e)
+                toastError(R.string.toast_failure)
             } finally {
                 isAppListLoading = false
             }
@@ -130,7 +146,7 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
 
     private fun sortApps(apps: List<AppInfo>): List<AppInfo> {
         val collator = Collator.getInstance()
-        val selectedPackages = _blacklist.value
+        val selectedPackages = _settings.value?.packages.orEmpty()
         return apps.sortedWith { p1, p2 ->
             val s1 = p1.packageName in selectedPackages
             val s2 = p2.packageName in selectedPackages
@@ -146,22 +162,17 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
 
     // Bulk actions
     fun selectAll() {
-        val displayedApps = _displayedApps.value
-        val currentSelection = _blacklist.value
-        val allSelected = displayedApps.all { it.packageName in currentSelection }
-        val newSelection = currentSelection.toMutableSet().apply {
-            displayedApps.forEach { app ->
-                if (allSelected) remove(app.packageName) else add(app.packageName)
-            }
+        val visible = _displayedApps.value.map { it.packageName }
+        editSettings { settings ->
+            val selected = settings.packages
+            val packages = if (selected.containsAll(visible)) selected - visible.toSet() else selected + visible
+            settings.copy(enabled = true, packages = packages)
         }
-        replaceBlacklist(newSelection)
-        enablePerAppProxyAndRestart()
     }
 
     fun invertSelection() {
         val packageNames = _displayedApps.value.map { it.packageName }
-        replaceBlacklist(AppSelection.invert(_blacklist.value, packageNames))
-        enablePerAppProxyAndRestart()
+        editSettings { it.copy(enabled = true, packages = AppSelection.invert(it.packages, packageNames)) }
     }
 
     fun selectProxyAppAuto(context: Context) {
@@ -192,14 +203,11 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
                     )
                 } ?: ""
             }
-            val success = applyProxyAppList(
+            applyProxyAppList(
                 content = content,
                 context = applicationContext,
                 forceGoogleApps = true
             )
-            if (success) {
-                enablePerAppProxyAndRestart()
-            }
         }
     }
 
@@ -208,29 +216,27 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
 
         val applicationContext = context.applicationContext
         launchLoading {
-            val success = applyProxyAppList(
+            applyProxyAppList(
                 content = content,
                 context = applicationContext,
                 forceGoogleApps = false
             )
-            if (success) {
-                enablePerAppProxyAndRestart()
-            }
         }
     }
 
     fun exportProxyApp(): String {
+        val settings = _settings.value ?: return ""
         return buildString {
-            append(_bypassApps.value)
-            _blacklist.value.forEach { packageName ->
+            append(settings.bypass)
+            settings.packages.forEach { packageName ->
                 append(System.lineSeparator())
                 append(packageName)
             }
         }
     }
 
-    private suspend fun applyProxyAppList(content: String, context: Context, forceGoogleApps: Boolean): Boolean {
-        val installedApps = appsAll ?: return false
+    private suspend fun applyProxyAppList(content: String, context: Context, forceGoogleApps: Boolean) {
+        val installedApps = appsAll ?: return
 
         try {
             val proxyAppList = if (content.isEmpty()) {
@@ -238,29 +244,21 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
                     Utils.readTextFromAssets(context, "proxy_package_name")
                 }
             } else content
-            if (proxyAppList.isNullOrEmpty()) return false
+            if (proxyAppList.isNullOrEmpty()) return
 
-            val bypassApps = _bypassApps.value
-            val newBlacklist = withContext(Dispatchers.Default) {
-                AppSelection.fromProxyList(
+            editSettings { settings ->
+                val packages = AppSelection.fromProxyList(
                     packageNames = installedApps.map { it.packageName },
                     proxyAppList = proxyAppList,
-                    bypassApps = bypassApps,
+                    bypassApps = settings.bypass,
                     forceGoogleApps = forceGoogleApps
                 )
+                settings.copy(enabled = true, packages = packages)
             }
-            replaceBlacklist(newBlacklist)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Error selecting proxy app", e)
-            return false
         }
-        return true
-    }
-
-    private fun enablePerAppProxyAndRestart() {
-        setPerAppProxyEnabled(true)
-        SettingsChangeManager.makeRestartService()
     }
 }

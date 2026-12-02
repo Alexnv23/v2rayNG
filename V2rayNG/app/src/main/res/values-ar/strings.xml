@@ -555,4 +555,5 @@
     <string name="sn_news_unread">غير مقروء</string>
     <string name="sn_release_title">الجديد في SuperNet 1.3.14</string>
     <string name="sn_release_news">اضغط على الظرف في الشاشة الرئيسية لقراءة الأخبار. تظهر نقطة عند وجود رسالة غير مقروءة. يمكنك فتح الرسالة مرة أخرى بعد قراءتها.</string>
+    <string name="per_app_use_subscription">استخدام إعدادات الاشتراك</string>
 </resources>

@@ -133,10 +133,11 @@ object RootProxyManager {
         val cfgPath = cfgFile.absolutePath
 
         // Per-app proxy/bypass (mirrors what VpnService does via allowed/disallowed apps).
-        val perAppEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY)
-        val bypassApps = MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS)
+        val manualSettings = MmkvManager.readManualPerAppSettings()
+        val perAppEnabled = manualSettings?.enabled == true
+        val bypassApps = manualSettings?.bypass == true
         val selectedUids = if (perAppEnabled) {
-            val pkgs = MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET)?.toList().orEmpty()
+            val pkgs = manualSettings?.packages.orEmpty().toList()
             if (pkgs.isNotEmpty()) PackageUidResolver.packageNamesToUids(context, pkgs) else emptyList()
         } else {
             emptyList()

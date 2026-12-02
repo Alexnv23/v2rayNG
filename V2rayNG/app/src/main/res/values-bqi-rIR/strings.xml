@@ -555,4 +555,5 @@
     <string name="sn_news_unread">نخونده</string>
     <string name="sn_release_title">تازگیای SuperNet 1.3.14</string>
     <string name="sn_release_news">سی خوندن خَوَرا رو پاکت صفحهٔ اول بزن. نقطه نشون ایده یه پیام نخونده هَس. بعد خوندن هم اتونی پیامِ دوباره وابکنی.</string>
+    <string name="per_app_use_subscription">ب کار بُردن سامووای اشتراک</string>
 </resources>

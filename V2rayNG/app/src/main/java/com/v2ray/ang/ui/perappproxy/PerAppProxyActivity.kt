@@ -1,6 +1,7 @@
 package com.v2ray.ang.ui.perappproxy
 
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +41,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.v2ray.ang.R
 import com.v2ray.ang.dto.AppInfo
 import com.v2ray.ang.extension.toastInfo
@@ -52,8 +55,10 @@ import com.v2ray.ang.ui.compose.ItemDivider
 import com.v2ray.ang.ui.compose.NavigationBarsBottomPadding
 import com.v2ray.ang.ui.compose.verticalScrollbar
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.launch
 
 private enum class PerAppMenuAction(@StringRes val labelRes: Int) {
+    UseSubscription(R.string.per_app_use_subscription),
     SelectAll(R.string.menu_item_select_all),
     InvertSelection(R.string.menu_item_invert_selection),
     SelectProxyApps(R.string.menu_item_select_proxy_app),
@@ -70,21 +75,36 @@ class PerAppProxyActivity : BaseComponentActivity() {
         viewModel.loadApps(this)
     }
 
+    private fun closeAfterEdits() {
+        lifecycleScope.launch {
+            viewModel.awaitPendingEdits()
+            finish()
+        }
+    }
+
     @Composable
     override fun ScreenContent() {
         val apps by viewModel.displayedApps.collectAsStateWithLifecycle()
         val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-        val blacklist by viewModel.blacklist.collectAsStateWithLifecycle()
-        val perAppProxyEnabled by viewModel.perAppProxyEnabled.collectAsStateWithLifecycle()
-        val bypassApps by viewModel.bypassApps.collectAsStateWithLifecycle()
+        val settingsState by viewModel.settings.collectAsStateWithLifecycle()
+        val canUseSubscription by viewModel.canUseSubscription.collectAsStateWithLifecycle()
+        BackHandler(onBack = ::closeAfterEdits)
+        val settings = settingsState
+        if (settings == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (isLoading) CircularProgressIndicator() else Text(stringResource(R.string.toast_failure))
+            }
+            return
+        }
 
         PerAppProxyScreen(
             apps = apps,
             isLoading = isLoading,
-            blacklist = blacklist,
-            perAppProxyEnabled = perAppProxyEnabled,
-            bypassApps = bypassApps,
-            onBackClick = { finish() },
+            blacklist = settings.packages,
+            perAppProxyEnabled = settings.enabled,
+            bypassApps = settings.bypass,
+            canUseSubscription = canUseSubscription,
+            onBackClick = ::closeAfterEdits,
             onPerAppProxyChanged = { viewModel.setPerAppProxyEnabled(it) },
             onBypassAppsChanged = { viewModel.setBypassAppsEnabled(it) },
             onInfoClick = {
@@ -92,6 +112,7 @@ class PerAppProxyActivity : BaseComponentActivity() {
             },
             onToggleApp = { viewModel.toggle(it) },
             onSearch = { viewModel.filterApps(it) },
+            onUseSubscription = viewModel::useSubscriptionSettings,
             onSelectAll = { viewModel.selectAll() },
             onInvertSelection = { viewModel.invertSelection() },
             onSelectProxyAuto = { viewModel.selectProxyAppAuto(this) },
@@ -115,12 +136,14 @@ fun PerAppProxyScreen(
     blacklist: Set<String>,
     perAppProxyEnabled: Boolean,
     bypassApps: Boolean,
+    canUseSubscription: Boolean,
     onBackClick: () -> Unit,
     onPerAppProxyChanged: (Boolean) -> Unit,
     onBypassAppsChanged: (Boolean) -> Unit,
     onInfoClick: () -> Unit,
     onToggleApp: (String) -> Unit,
     onSearch: (String) -> Unit,
+    onUseSubscription: () -> Unit,
     onSelectAll: () -> Unit,
     onInvertSelection: () -> Unit,
     onSelectProxyAuto: () -> Unit,
@@ -176,9 +199,13 @@ fun PerAppProxyScreen(
                             onDismissRequest = { showMenu = false },
                             containerColor = MaterialTheme.colorScheme.surface
                         ) {
-                            AppDropdownMenuItems(PerAppMenuAction.entries, { it.labelRes }) { action ->
+                            val actions = PerAppMenuAction.entries.filter {
+                                it != PerAppMenuAction.UseSubscription || canUseSubscription
+                            }
+                            AppDropdownMenuItems(actions, { it.labelRes }) { action ->
                                 showMenu = false
                                 when (action) {
+                                    PerAppMenuAction.UseSubscription -> onUseSubscription()
                                     PerAppMenuAction.SelectAll -> onSelectAll()
                                     PerAppMenuAction.InvertSelection -> onInvertSelection()
                                     PerAppMenuAction.SelectProxyApps -> onSelectProxyAuto()

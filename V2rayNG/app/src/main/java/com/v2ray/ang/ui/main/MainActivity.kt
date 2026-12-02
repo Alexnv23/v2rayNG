@@ -227,7 +227,7 @@ class MainActivity : HelperBaseComponentActivity() {
                     onOpenDevices = { tab = SnTab.DEVICES },
                     onRefreshSubscription = { onAction(MainAction.UpdateSubscriptions) },
                     onDeleteSubscription = { onAction(MainAction.SnDeleteSubscription) },
-                    onOpenPerApp = { openPerAppProxy() },
+                    onOpenPerApp = { navigateTo(MainDestination.PerAppProxy) },
                     onBypassLanChange = { enabled ->
                         homeViewModel.setBypassLan(enabled)
                         LauncherManager.restartService(this@MainActivity)
@@ -258,14 +258,6 @@ class MainActivity : HelperBaseComponentActivity() {
                 onPowerClick = { handleFabAction() },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
-        }
-    }
-
-    /** «Приложения в обход»: включаем per-app режим и открываем список приложений. */
-    private fun openPerAppProxy() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY, true)
-            withContext(Dispatchers.Main) { navigateTo(MainDestination.PerAppProxy) }
         }
     }
 
