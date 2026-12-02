@@ -123,7 +123,7 @@ fun LocationsScreen(
                     Icon(painterResource(R.drawable.ic_sn_speed_24dp), contentDescription = stringResource(R.string.sn_loc_test_all), tint = MaterialTheme.colorScheme.onSurface)
                 }
             }
-            IconButton(onClick = { onAction(MainAction.UpdateSubscriptions) }) {
+            IconButton(onClick = { onAction(MainAction.UpdateAllLocationSubscriptions) }) {
                 Icon(painterResource(R.drawable.ic_sn_refresh_24dp), contentDescription = stringResource(R.string.sn_loc_refresh_sub), tint = MaterialTheme.colorScheme.onSurface)
             }
             // SuperNet 1.3.7: сканер QR — тот же импорт, что и у старого экрана (MainAction.ImportQRcode → камера).

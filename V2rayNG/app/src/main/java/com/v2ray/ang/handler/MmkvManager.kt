@@ -27,7 +27,9 @@ import com.v2ray.ang.dto.entities.ServerAffiliationInfo
 import com.v2ray.ang.dto.entities.SubscriptionCache
 import com.v2ray.ang.dto.entities.SubscriptionItem
 import com.v2ray.ang.dto.entities.WebDavConfig
+import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.util.JsonUtil
+import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -727,6 +729,7 @@ object MmkvManager {
     internal fun applySubscriptionRefresh(
         snapshot: SubscriptionCache,
         bypassHeaders: List<String>?,
+        migrateLegacyReserve: Boolean = false,
         saveProfiles: () -> Unit,
     ): Boolean = withSubscriptionLock {
         val current = decodeSubscription(snapshot.guid) ?: return@withSubscriptionLock false
@@ -749,7 +752,68 @@ object MmkvManager {
             requireStorageWrite(subStorage.encode(snapshot.guid, JsonUtil.toJson(current)), "Failed to restore subscription rules")
             throw e
         }
+        if (migrateLegacyReserve) {
+            try {
+                retireLegacyReserve(snapshot)
+            } catch (e: ProfileStorageException) {
+                // Primary profiles have committed. Another successful refresh can retry cleanup.
+                LogUtil.w(TAG, "Legacy reserve migration deferred for group ${snapshot.guid}", e)
+            }
+        }
         true
+    }
+
+    /** Called with the subscription lock held after publishing a validated mixed primary feed. */
+    private fun retireLegacyReserve(primary: SubscriptionCache) = withProfileIndexLock {
+        val subscriptions = decodeSubsList()
+        if (primary.guid !in subscriptions) return@withProfileIndexLock
+        val candidates = subscriptions.filter { group ->
+            group != primary.guid && decodeSubscription(group)?.let {
+                SnLegacyReserve.matchesSubscription(primary.subscription.url, it)
+            } == true
+        }
+        if (candidates.isEmpty()) return@withProfileIndexLock
+        val (replacementId, replacement) = decodeServerList(primary.guid).mapNotNull { id ->
+            decodeServerConfig(id)?.takeIf { it.configType == EConfigType.OLCRTC && it.subscriptionId == primary.guid }
+                ?.let { id to it }
+        }.singleOrNull() ?: return@withProfileIndexLock
+
+        for (group in candidates) {
+            val indexKey = serverListKey(group)
+            // A just-added or failed first import may not have published its index yet.
+            val ids = if (mainStorage.containsKey(indexKey)) {
+                JsonUtil.fromJsonSafe(mainStorage.decodeString(indexKey).orEmpty(), Array<String>::class.java) ?: continue
+            } else emptyArray()
+            if (ids.size > 1) continue
+            val oldId = ids.singleOrNull()
+            if (oldId != null) {
+                val old = decodeServerConfig(oldId) ?: continue
+                if (old.subscriptionId != group || !SnLegacyReserve.matchesProfile(old, replacement)) continue
+                val otherReferences = decodeServersReferencedByOtherGroups(group) ?: continue
+                if (oldId in otherReferences) continue
+            }
+            val storedIds = profileFullStorage.allKeys() ?: continue
+            if (storedIds.any { id ->
+                    val profile = decodeServerConfig(id)
+                    profile == null || profile.policyGroupSubscriptionId == group ||
+                        (profile.subscriptionId == group && id != oldId)
+                }) continue
+
+            // Repoint before detaching the old record; either profile remains usable on a write failure.
+            val oldSelected = oldId != null && getSelectServer() == oldId
+            if (oldSelected) {
+                requireStorageWrite(mainStorage.encode(KEY_SELECTED_SERVER, replacementId), "Failed to move reserve selection")
+            }
+            val remaining = subscriptions - group
+            if (!mainStorage.encode(KEY_SUB_IDS, JsonUtil.toJson(remaining))) {
+                if (oldSelected) requireStorageWrite(mainStorage.encode(KEY_SELECTED_SERVER, oldId), "Failed to restore reserve selection")
+                throw ProfileStorageException("Failed to retire legacy reserve group")
+            }
+            subscriptions.remove(group)
+            subStorage.remove(group)
+            mainStorage.remove(serverListKey(group))
+            if (oldId != null) removeProfilePayloads(listOf(oldId))
+        }
     }
 
     /**

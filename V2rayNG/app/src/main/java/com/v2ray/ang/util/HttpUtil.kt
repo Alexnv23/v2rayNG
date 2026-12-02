@@ -6,6 +6,7 @@ import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.dto.UrlContentRequest
 import com.v2ray.ang.handler.SnDeviceInfo
 import com.v2ray.ang.handler.SnSubscriptionBypass
+import com.v2ray.ang.handler.SnSubscriptionReserve
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -136,7 +137,11 @@ object HttpUtil {
         return null
     }
 
-    internal data class SubscriptionResponse(val content: String, val bypassHeaders: List<String>?)
+    internal data class SubscriptionResponse(
+        val content: String,
+        val bypassHeaders: List<String>?,
+        val mixedReserve: Boolean = false,
+    )
 
     /** Retrieves subscription content. Only the original SuperNet endpoint may supply application rules. */
     @Throws(IOException::class)
@@ -177,7 +182,7 @@ object HttpUtil {
                 requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
             }
 
-            val httpRequest = requestBuilder.build()
+            val httpRequest = SnSubscriptionReserve.offer(requests, requestBuilder.build())
             requests.add(httpRequest)
             client.newCall(httpRequest).execute().use { response ->
                 when {
@@ -193,7 +198,8 @@ object HttpUtil {
 
                     response.isSuccessful -> {
                         val bypassHeaders = SnSubscriptionBypass.responseHeaders(requests, response.code, response.headers)
-                        return SubscriptionResponse(response.body?.string().orEmpty(), bypassHeaders)
+                        val mixedReserve = SnSubscriptionReserve.isMixedResponse(requests, response.code, response.headers)
+                        return SubscriptionResponse(response.body?.string().orEmpty(), bypassHeaders, mixedReserve)
                     }
 
                     else -> {

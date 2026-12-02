@@ -126,6 +126,17 @@ class ProfileReplacementTest {
         assertEquals(emptySet<String>(), result)
     }
 
+    @Test
+    fun `a custom group keeps its ordinary or reserve selection across rotation`() {
+        val ordinary = ProfileItem.create(EConfigType.CUSTOM).apply { remarks = "primary" }
+        val native = ProfileItem.create(EConfigType.OLCRTC).apply { remarks = "reserve" }
+        val profiles = linkedMapOf("new-reserve" to native, "location" to ordinary)
+        assertEquals("location", ProfileReplacement.findSelectedReplacement(profiles, null, null))
+        assertEquals("location", ProfileReplacement.findSelectedReplacement(profiles, "old", ordinary.copy(remarks = "renamed")))
+        assertEquals("new-reserve", ProfileReplacement.findSelectedReplacement(profiles, "old", native.copy(remarks = "renamed")))
+        assertNull(ProfileReplacement.findSelectedReplacement(profiles, "outside", null))
+    }
+
     private fun profile(
         remarks: String = "",
         server: String = "",

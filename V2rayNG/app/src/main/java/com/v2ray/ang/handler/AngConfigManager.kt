@@ -27,11 +27,13 @@ import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.QRCodeDecoder
 import com.v2ray.ang.util.Utils
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 
 object AngConfigManager {
 
-    private data class ParsedProfile(
+    internal class ParsedProfile(
         val profile: ProfileItem,
         val rawConfig: String? = null,
     )
@@ -184,6 +186,12 @@ object AngConfigManager {
      */
     fun importBatchConfig(server: String?, subid: String, append: Boolean): Pair<Int, Int> {
         return try {
+            val singleLine = server?.trim()?.takeUnless { '\n' in it || '\r' in it }
+            val url = singleLine?.toHttpUrlOrNull()
+            if (url != null && SnSubscriptionReserve.isMainSubscription(url)) {
+                val cache = findOrImportPrimarySubscription(singleLine, url) ?: return 0 to 0
+                return 0 to updateConfigViaSub(cache).successCount
+            }
             val configs = parseProfiles(server, subid)
             if (configs.isNotEmpty()) commitProfiles(configs, subid, append)
 
@@ -200,6 +208,18 @@ object AngConfigManager {
             LogUtil.e(AppConfig.TAG, "Failed to store imported profiles", e)
             0 to 0
         }
+    }
+
+    @Synchronized
+    private fun findOrImportPrimarySubscription(value: String, url: HttpUrl): SubscriptionCache? {
+        val existing = MmkvManager.decodeSubscriptions().firstOrNull { cache ->
+            cache.subscription.url.toHttpUrlOrNull()?.let { SnSubscriptionBypass.isTrustedHop(url, it) } == true
+        }
+        if (existing != null) return existing
+        val id = Utils.getUuid().takeIf { it.isNotBlank() } ?: return null
+        val item = SubscriptionItem(url = value, remarks = url.fragment?.takeIf { it.isNotBlank() } ?: "import sub")
+        MmkvManager.encodeSubscription(id, item)
+        return MmkvManager.decodeSubscriptions().firstOrNull { it.guid == id }
     }
 
     /**
@@ -401,6 +421,29 @@ object AngConfigManager {
         }
     }
 
+    /** Parse the entire negotiated batch before publishing either kind of profile. */
+    internal fun parseReserveProfiles(content: String, snapshot: SubscriptionCache): List<ParsedProfile> {
+        val feed = SnSubscriptionReserve.parse(content)
+        val reserve = requireNotNull(OlcrtcFmt.parse(feed.reserve)) { "Invalid native reserve profile" }
+        require(reserve.olcrtcKeyHex.orEmpty().matches(Regex("[0-9a-fA-F]{64}"))) { "Invalid native reserve key" }
+        val filter = snapshot.subscription.filter.orEmpty()
+        return buildList {
+            // saveServerProfiles prepends each row. Insert the advertised last row first.
+            if (filter.isEmpty() || reserve.remarks.isBlank() || Regex(filter).containsMatchIn(reserve.remarks)) {
+                reserve.subscriptionId = snapshot.guid
+                reserve.description = generateDescription(reserve)
+                add(ParsedProfile(reserve))
+            }
+            for (objectValue in feed.xray.asReversed()) {
+                val raw = objectValue.toString()
+                val profile = CustomFmt.parse(raw)
+                profile.subscriptionId = snapshot.guid
+                profile.description = generateDescription(profile)
+                add(ParsedProfile(profile, raw))
+            }
+        }
+    }
+
     /**
      * Updates the configuration via all subscriptions.
      *
@@ -490,10 +533,18 @@ object AngConfigManager {
                 return SubscriptionUpdateResult(failureCount = 1)
             }
 
-            val configs = parseProfiles(response.content, snapshot.guid)
+            val configs = if (response.mixedReserve) {
+                parseReserveProfiles(response.content, snapshot)
+            } else {
+                if (url.toHttpUrlOrNull()?.let(SnSubscriptionReserve::isMainSubscription) == true) {
+                    SnSubscriptionReserve.validateLegacyResponse(response.content)
+                }
+                parseProfiles(response.content, snapshot.guid)
+            }
             if (configs.isEmpty()) return SubscriptionUpdateResult(failureCount = 1)
 
-            val applied = MmkvManager.applySubscriptionRefresh(snapshot, response.bypassHeaders) {
+            val migrate = response.mixedReserve && configs.any { it.profile.configType == EConfigType.OLCRTC }
+            val applied = MmkvManager.applySubscriptionRefresh(snapshot, response.bypassHeaders, migrate) {
                 commitProfiles(configs, snapshot.guid, append = false)
             }
             if (!applied) return SubscriptionUpdateResult(skipCount = 1)

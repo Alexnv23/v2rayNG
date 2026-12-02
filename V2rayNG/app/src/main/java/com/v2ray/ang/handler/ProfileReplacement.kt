@@ -1,12 +1,13 @@
 package com.v2ray.ang.handler
 
 import com.v2ray.ang.dto.entities.ProfileItem
+import com.v2ray.ang.enums.EConfigType
 
 internal object ProfileReplacement {
 
     /**
      * Finds the profile that should become selected after publishing a replacement batch.
-     * The first profile becomes selected when the store has no current selection.
+     * An unselected store defaults to an ordinary location in a mixed reserve group.
      */
     fun findSelectedReplacement(
         profiles: Map<String, ProfileItem>,
@@ -14,38 +15,45 @@ internal object ProfileReplacement {
         selectedProfile: ProfileItem?,
     ): String? {
         if (profiles.isEmpty()) return null
-        if (currentSelection.isNullOrBlank()) return profiles.keys.first()
+        val native = profiles.entries.singleOrNull { it.value.configType == EConfigType.OLCRTC }
+        val candidates = if (native != null && profiles.size > 1 &&
+            profiles.values.all { it.configType == EConfigType.CUSTOM || it.configType == EConfigType.OLCRTC }
+        ) {
+            if (selectedProfile?.configType == EConfigType.OLCRTC) return native.key
+            profiles - native.key
+        } else profiles
+        if (currentSelection.isNullOrBlank()) return candidates.keys.first()
         if (selectedProfile == null) return null
 
         if (selectedProfile.remarks.isNotBlank()) {
-            profiles.entries.firstOrNull { (_, candidate) ->
+            candidates.entries.firstOrNull { (_, candidate) ->
                 isSameText(candidate.remarks, selectedProfile.remarks) &&
                         isSameText(candidate.server, selectedProfile.server) &&
                         isSameText(candidate.serverPort, selectedProfile.serverPort) &&
                         isSameText(candidate.password, selectedProfile.password)
             }?.key?.let { return it }
 
-            profiles.entries.firstOrNull { (_, candidate) ->
+            candidates.entries.firstOrNull { (_, candidate) ->
                 isSameText(candidate.remarks, selectedProfile.remarks)
             }?.key?.let { return it }
         }
 
-        profiles.entries.firstOrNull { (_, candidate) ->
+        candidates.entries.firstOrNull { (_, candidate) ->
             isSameText(candidate.server, selectedProfile.server) &&
                     isSameText(candidate.serverPort, selectedProfile.serverPort) &&
                     isSameText(candidate.password, selectedProfile.password)
         }?.key?.let { return it }
 
-        profiles.entries.firstOrNull { (_, candidate) ->
+        candidates.entries.firstOrNull { (_, candidate) ->
             isSameText(candidate.server, selectedProfile.server) &&
                     isSameText(candidate.serverPort, selectedProfile.serverPort)
         }?.key?.let { return it }
 
-        profiles.entries.firstOrNull { (_, candidate) ->
+        candidates.entries.firstOrNull { (_, candidate) ->
             isSameText(candidate.server, selectedProfile.server)
         }?.key?.let { return it }
 
-        return profiles.keys.firstOrNull()
+        return candidates.keys.firstOrNull()
     }
 
     /**

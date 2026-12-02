@@ -11,12 +11,15 @@ on:
       - master
       - supernet/1.3.13-live-themes
       - supernet/1.3.14-inbox
+      - 'supernet/personal-reserve-*'
 
 permissions:
   contents: write
 
 jobs:
   build:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
 
     steps:
@@ -227,8 +230,18 @@ jobs:
       working-directory: V2rayNG
       run: ./gradlew :app:testPlaystoreDebugUnitTest --tests 'com.v2ray.ang.handler.SnNewsTest'
 
+    - name: Test Android reserve and subscription routing
+      if: startsWith(github.ref_name, 'supernet/personal-reserve-')
+      working-directory: V2rayNG
+      run: >-
+        ./gradlew :app:testPlaystoreDebugUnitTest
+        --tests 'com.v2ray.ang.handler.SnSubscriptionReserveTest'
+        --tests 'com.v2ray.ang.handler.SnReserveImportTest'
+        --tests 'com.v2ray.ang.handler.SnLegacyReserveTest'
+        --tests 'com.v2ray.ang.handler.ProfileReplacementTest'
+
     - name: Test Android subscription routing
-      if: github.ref_name == 'supernet/android-subscription-bypass'
+      if: github.ref_name == 'supernet/android-subscription-bypass' || startsWith(github.ref_name, 'supernet/personal-reserve-')
       working-directory: V2rayNG
       run: |
         ./gradlew :app:testPlaystoreDebugUnitTest \
@@ -244,7 +257,7 @@ jobs:
         keytool -printcert -jarfile "$APK" | head -5
 
     - name: Verify SuperNet 1.3.14 arm64 package and signer
-      if: github.ref_name == 'supernet/1.3.14-inbox' || github.ref_name == 'supernet/android-subscription-bypass'
+      if: github.ref_name == 'supernet/1.3.14-inbox' || github.ref_name == 'supernet/android-subscription-bypass' || startsWith(github.ref_name, 'supernet/personal-reserve-')
       shell: bash
       run: |
         set -euo pipefail
@@ -267,7 +280,7 @@ jobs:
 
     - name: Upload armeabi-v7a APK
       uses: actions/upload-artifact@v7
-      if: ${{  success() }}
+      if: success() && !startsWith(github.ref_name, 'supernet/personal-reserve-')
       with:
         name: armeabi-v7a
         retention-days: 5
@@ -298,7 +311,7 @@ jobs:
   sign-and-release:
     needs: build
     runs-on: ubuntu-26.04
-    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && !startsWith(github.ref_name, 'supernet/personal-reserve-')
 
     steps:
       - name: Download APK artifacts

@@ -225,7 +225,7 @@ class MainActivity : HelperBaseComponentActivity() {
                     isRefreshing = isLoading,
                     onBack = { tab = SnTab.HOME },
                     onOpenDevices = { tab = SnTab.DEVICES },
-                    onRefreshSubscription = { onAction(MainAction.UpdateSubscriptions) },
+                    onRefreshSubscription = { onAction(MainAction.UpdateAllLocationSubscriptions) },
                     onDeleteSubscription = { onAction(MainAction.SnDeleteSubscription) },
                     onOpenPerApp = { navigateTo(MainDestination.PerAppProxy) },
                     onBypassLanChange = { enabled ->
