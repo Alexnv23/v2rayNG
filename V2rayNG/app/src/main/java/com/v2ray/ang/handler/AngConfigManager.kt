@@ -3,6 +3,7 @@ package com.v2ray.ang.handler
 import android.content.Context
 import android.graphics.Bitmap
 import android.text.TextUtils
+import com.google.gson.JsonObject
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.core.CoreConfigManager
 import com.v2ray.ang.dto.SubscriptionUpdateResult
@@ -27,11 +28,13 @@ import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.QRCodeDecoder
 import com.v2ray.ang.util.Utils
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 
 object AngConfigManager {
 
-    private data class ParsedProfile(
+    internal class ParsedProfile(
         val profile: ProfileItem,
         val rawConfig: String? = null,
     )
@@ -184,6 +187,12 @@ object AngConfigManager {
      */
     fun importBatchConfig(server: String?, subid: String, append: Boolean): Pair<Int, Int> {
         return try {
+            val singleLine = server?.trim()?.takeUnless { '\n' in it || '\r' in it }
+            val url = singleLine?.toHttpUrlOrNull()
+            if (url != null && SnSubscriptionReserve.isMainSubscription(url)) {
+                val cache = findOrImportPrimarySubscription(singleLine, url) ?: return 0 to 0
+                return 0 to updateConfigViaSub(cache).successCount
+            }
             val configs = parseProfiles(server, subid)
             if (configs.isNotEmpty()) commitProfiles(configs, subid, append)
 
@@ -200,6 +209,18 @@ object AngConfigManager {
             LogUtil.e(AppConfig.TAG, "Failed to store imported profiles", e)
             0 to 0
         }
+    }
+
+    @Synchronized
+    private fun findOrImportPrimarySubscription(value: String, url: HttpUrl): SubscriptionCache? {
+        val existing = MmkvManager.decodeSubscriptions().firstOrNull { cache ->
+            cache.subscription.url.toHttpUrlOrNull()?.let { SnSubscriptionBypass.isTrustedHop(url, it) } == true
+        }
+        if (existing != null) return existing
+        val id = Utils.getUuid().takeIf { it.isNotBlank() } ?: return null
+        val item = SubscriptionItem(url = value, remarks = url.fragment?.takeIf { it.isNotBlank() } ?: "import sub")
+        MmkvManager.encodeSubscription(id, item)
+        return MmkvManager.decodeSubscriptions().firstOrNull { it.guid == id }
     }
 
     /**
@@ -401,6 +422,35 @@ object AngConfigManager {
         }
     }
 
+    /** Parse the entire negotiated batch before publishing either kind of profile. */
+    internal fun parseReserveProfiles(content: String, snapshot: SubscriptionCache): List<ParsedProfile> {
+        val feed = SnSubscriptionReserve.parse(content)
+        val reserve = requireNotNull(nativeReserve(feed.reserve)) { "Invalid native reserve profile" }
+        return parseXrayProfiles(feed.xray, reserve, snapshot)
+    }
+
+    private fun nativeReserve(uri: String): ProfileItem? =
+        OlcrtcFmt.parse(uri)?.takeIf { it.olcrtcKeyHex.orEmpty().matches(Regex("[0-9a-fA-F]{64}")) }
+
+    private fun parseXrayProfiles(xray: List<JsonObject>, reserve: ProfileItem?, snapshot: SubscriptionCache): List<ParsedProfile> {
+        val filter = snapshot.subscription.filter.orEmpty()
+        return buildList {
+            // saveServerProfiles prepends each row. Insert the advertised last row first.
+            if (reserve != null && (filter.isEmpty() || reserve.remarks.isBlank() || Regex(filter).containsMatchIn(reserve.remarks))) {
+                reserve.subscriptionId = snapshot.guid
+                reserve.description = generateDescription(reserve)
+                add(ParsedProfile(reserve))
+            }
+            for (objectValue in xray.asReversed()) {
+                val raw = objectValue.toString()
+                val profile = CustomFmt.parse(raw)
+                profile.subscriptionId = snapshot.guid
+                profile.description = generateDescription(profile)
+                add(ParsedProfile(profile, raw))
+            }
+        }
+    }
+
     /**
      * Updates the configuration via all subscriptions.
      *
@@ -450,59 +500,75 @@ object AngConfigManager {
                 }
             }
             LogUtil.i(AppConfig.TAG, "Fetching subscription")
-            val userAgent = snapshot.subscription.userAgent
-            val requestHeaders = snapshot.subscription.requestHeaders
-            val proxyUsername = SettingsManager.getSocksUsername()
-            val proxyPassword = SettingsManager.getSocksPassword()
-
-            var response = try {
-                val httpPort = SettingsManager.getHttpPort()
-                HttpUtil.getUrlContentWithUserAgent(
-                    UrlContentRequest(
-                        url = url,
-                        userAgent = userAgent,
-                        requestHeaders = requestHeaders,
-                        timeout = 15000,
-                        httpPort = httpPort,
-                        proxyUsername = proxyUsername,
-                        proxyPassword = proxyPassword
-                    )
-                )
-            } catch (e: Exception) {
-                LogUtil.w(AppConfig.TAG, "Subscription proxy request failed (${e.javaClass.simpleName})")
-                null
-            }
-            if (response?.content.isNullOrEmpty()) {
-                response = try {
-                    HttpUtil.getUrlContentWithUserAgent(
-                        UrlContentRequest(
-                            url = url,
-                            userAgent = userAgent,
-                            requestHeaders = requestHeaders
-                        )
-                    )
-                } catch (e: Exception) {
-                    LogUtil.w(AppConfig.TAG, "Direct subscription request failed (${e.javaClass.simpleName})")
-                    null
+            val response = fetchSubscription(snapshot, url) ?: return SubscriptionUpdateResult(failureCount = 1)
+            val main = url.toHttpUrlOrNull()?.takeIf(SnSubscriptionReserve::isMainSubscription)
+            val ordinary = if (main != null && response.bypassHeaders != null && !response.mixedReserve) {
+                SnSubscriptionReserve.ordinaryXrayConfigs(response.content)
+            } else null
+            var reserveGranted = response.mixedReserve
+            val configs = when {
+                response.mixedReserve -> parseReserveProfiles(response.content, snapshot)
+                main != null && ordinary != null -> {
+                    val companion = fetchSubscription(snapshot, SnSubscriptionReserve.companionUrl(main).toString(), main)
+                    val grant = companion?.companionGrant
+                    val reserve = (grant as? SnSubscriptionReserve.Grant.Active)?.let { nativeReserve(it.uri) }
+                    reserveGranted = reserve != null
+                    if (reserve == null && grant != SnSubscriptionReserve.Grant.Absent) {
+                        // A transient failure cannot revoke a working reserve or confirm an unmarked URI.
+                        if (ordinary.advertisedNative || hasStoredReserve(snapshot.guid)) return SubscriptionUpdateResult(failureCount = 1)
+                        LogUtil.w(AppConfig.TAG, "No confirmed reserve for subscription group ${snapshot.guid}")
+                    }
+                    parseXrayProfiles(ordinary.xray, reserve, snapshot)
+                }
+                else -> {
+                    if (main != null) SnSubscriptionReserve.validateLegacyResponse(response.content)
+                    parseProfiles(response.content, snapshot.guid)
                 }
             }
-            if (response == null || response.content.isEmpty()) {
+            if (configs.isEmpty()) return SubscriptionUpdateResult(failureCount = 1)
+            val nativeCount = configs.count { it.profile.configType == EConfigType.OLCRTC }
+            if (main != null && response.bypassHeaders == null && (nativeCount != 0 || hasStoredReserve(snapshot.guid))) {
                 return SubscriptionUpdateResult(failureCount = 1)
             }
 
-            val configs = parseProfiles(response.content, snapshot.guid)
-            if (configs.isEmpty()) return SubscriptionUpdateResult(failureCount = 1)
-
-            val applied = MmkvManager.applySubscriptionRefresh(snapshot, response.bypassHeaders) {
+            val migrate = (response.mixedReserve || ordinary != null) && nativeCount != 0
+            val applied = MmkvManager.applySubscriptionRefresh(snapshot, response.bypassHeaders, migrate) {
                 commitProfiles(configs, snapshot.guid, append = false)
             }
             if (!applied) return SubscriptionUpdateResult(skipCount = 1)
-            LogUtil.i(AppConfig.TAG, "Subscription updated: ${configs.size} configs")
+            val source = when {
+                response.mixedReserve -> "mixed"
+                ordinary != null -> "companion"
+                else -> "standard"
+            }
+            val filterNote = if (reserveGranted && nativeCount == 0) ", filtered" else ""
+            LogUtil.i(AppConfig.TAG, "Subscription updated: ${configs.size} configs, reserve=$nativeCount ($source$filterNote)")
             return SubscriptionUpdateResult(configCount = configs.size, successCount = 1)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Subscription update failed (${e.javaClass.simpleName})")
             return SubscriptionUpdateResult(failureCount = 1)
         }
+    }
+
+    private fun hasStoredReserve(groupId: String): Boolean =
+        MmkvManager.decodeServerList(groupId).any { MmkvManager.decodeServerConfig(it)?.configType == EConfigType.OLCRTC }
+
+    private fun fetchSubscription(snapshot: SubscriptionCache, url: String, companionFor: HttpUrl? = null): HttpUtil.SubscriptionResponse? {
+        val direct = UrlContentRequest(url = url, userAgent = snapshot.subscription.userAgent, requestHeaders = snapshot.subscription.requestHeaders)
+        val proxied = direct.copy(
+            httpPort = SettingsManager.getHttpPort(),
+            proxyUsername = SettingsManager.getSocksUsername(),
+            proxyPassword = SettingsManager.getSocksPassword(),
+        )
+        for (request in listOf(proxied, direct)) {
+            try {
+                val response = HttpUtil.getUrlContentWithUserAgent(request, companionFor)
+                if (response.content.isNotEmpty() || response.companionGrant != null) return response
+            } catch (e: Exception) {
+                LogUtil.w(AppConfig.TAG, "Subscription fetch failed (${e.javaClass.simpleName})")
+            }
+        }
+        return null
     }
 
     /**

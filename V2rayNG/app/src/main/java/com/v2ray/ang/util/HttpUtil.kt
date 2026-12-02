@@ -6,7 +6,9 @@ import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.dto.UrlContentRequest
 import com.v2ray.ang.handler.SnDeviceInfo
 import com.v2ray.ang.handler.SnSubscriptionBypass
+import com.v2ray.ang.handler.SnSubscriptionReserve
 import okhttp3.Credentials
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -136,11 +138,19 @@ object HttpUtil {
         return null
     }
 
-    internal data class SubscriptionResponse(val content: String, val bypassHeaders: List<String>?)
+    internal data class SubscriptionResponse(
+        val content: String,
+        val bypassHeaders: List<String>?,
+        val mixedReserve: Boolean = false,
+        val companionGrant: SnSubscriptionReserve.Grant? = null,
+    )
 
     /** Retrieves subscription content. Only the original SuperNet endpoint may supply application rules. */
     @Throws(IOException::class)
-    internal fun getUrlContentWithUserAgent(request: UrlContentRequest): SubscriptionResponse {
+    internal fun getUrlContentWithUserAgent(
+        request: UrlContentRequest,
+        companionFor: HttpUrl? = null,
+    ): SubscriptionResponse {
         var currentUrl = request.url ?: throw IOException("Missing subscription URL")
         val requests = mutableListOf<Request>()
         var redirects = 0
@@ -177,7 +187,12 @@ object HttpUtil {
                 requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
             }
 
-            val httpRequest = requestBuilder.build()
+            val built = requestBuilder.build()
+            val httpRequest = if (companionFor == null) {
+                SnSubscriptionReserve.offer(requests, built)
+            } else {
+                SnSubscriptionReserve.companionRequest(companionFor, built)
+            }
             requests.add(httpRequest)
             client.newCall(httpRequest).execute().use { response ->
                 when {
@@ -192,8 +207,15 @@ object HttpUtil {
                     }
 
                     response.isSuccessful -> {
+                        if (companionFor != null) {
+                            val source = response.body?.source()
+                            if (source?.request(16385L) == true) throw IOException("Reserve response too large")
+                            val grant = SnSubscriptionReserve.companionGrant(response.code, response.headers, response.body?.string().orEmpty())
+                            return SubscriptionResponse("", null, companionGrant = grant)
+                        }
                         val bypassHeaders = SnSubscriptionBypass.responseHeaders(requests, response.code, response.headers)
-                        return SubscriptionResponse(response.body?.string().orEmpty(), bypassHeaders)
+                        val mixedReserve = SnSubscriptionReserve.isMixedResponse(requests, response.code, response.headers)
+                        return SubscriptionResponse(response.body?.string().orEmpty(), bypassHeaders, mixedReserve)
                     }
 
                     else -> {
