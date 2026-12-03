@@ -1,6 +1,5 @@
 package com.v2ray.ang.ui.perappproxy
 
-import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
 import androidx.annotation.StringRes
@@ -70,8 +69,8 @@ class PerAppProxyActivity : BaseComponentActivity() {
 
     private val viewModel: PerAppProxyViewModel by viewModels()
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    override fun onStart() {
+        super.onStart()
         viewModel.loadApps(this)
     }
 

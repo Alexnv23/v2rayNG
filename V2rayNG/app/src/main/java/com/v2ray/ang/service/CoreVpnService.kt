@@ -2,8 +2,10 @@ package com.v2ray.ang.service
 
 import android.annotation.SuppressLint
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Network
 import android.net.ProxyInfo
@@ -11,13 +13,13 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.StrictMode
+import androidx.core.content.ContextCompat
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.LOOPBACK
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.core.CoreServiceManager
-import com.v2ray.ang.dto.entities.PerAppProxySettings
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.NotificationManager
@@ -25,6 +27,12 @@ import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.root.RootLanSharing
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
 import java.lang.ref.SoftReference
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -32,10 +40,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 class CoreVpnService : VpnService(), ServiceControl {
     private lateinit var mInterface: ParcelFileDescriptor
     private var vpnProfileGuid: String? = null
-    private var vpnAppSettings: PerAppProxySettings? = null
-    private var isRunning = false
+    @Volatile private var appliedAppRules: InterfaceAppRules? = null
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var isRunning = false
     private var tun2SocksService: Tun2SocksControl? = null
     private val isStartingLock = AtomicBoolean(false)
+
+    private val subscriptionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val group = intent.getStringExtra("content") ?: return
+            when (intent.getIntExtra("key", 0)) {
+                AppConfig.MSG_SUBSCRIPTION_ROUTING_UPDATED -> refreshScope.launch { refreshSubscriptionInterface(group) }
+                AppConfig.MSG_SUBSCRIPTION_REMOVED -> refreshScope.launch { stopIfSubscriptionRemoved(group) }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -43,6 +62,10 @@ class CoreVpnService : VpnService(), ServiceControl {
         val policy = StrictMode.ThreadPolicy.Builder().permitAll().build()
         StrictMode.setThreadPolicy(policy)
         CoreServiceManager.serviceControl = SoftReference(this)
+        ContextCompat.registerReceiver(
+            this, subscriptionReceiver, IntentFilter(AppConfig.BROADCAST_SUBSCRIPTION_ROUTING),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     override fun onRevoke() {
@@ -55,7 +78,10 @@ class CoreVpnService : VpnService(), ServiceControl {
 //        super.onLowMemory()
 //    }
 
+    @Synchronized
     override fun onDestroy() {
+        unregisterReceiver(subscriptionReceiver)
+        refreshScope.cancel()
         super.onDestroy()
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service destroyed")
 
@@ -73,6 +99,7 @@ class CoreVpnService : VpnService(), ServiceControl {
             }
         }
 
+        isRunning = false
         unlockStart()
         NotificationManager.cancelNotification()
     }
@@ -132,7 +159,67 @@ class CoreVpnService : VpnService(), ServiceControl {
     }
 
     override fun canReuseInterfaceFor(profileGuid: String?): Boolean =
-        vpnAppSettings == SettingsManager.perAppProxySettings(profileGuid)
+        appliedAppRules == desiredAppRules(profileGuid)
+
+    @Synchronized
+    private fun stopIfSubscriptionRemoved(groupId: String) {
+        if (!isRunning) return
+        synchronized(CoreServiceManager) {
+            val shouldStop = SubscriptionRoutingRefresh.shouldStopRemoved(groupId, CoreServiceManager.runningVpnGroup()) {
+                MmkvManager.decodeSubscription(groupId) != null
+            }
+            if (shouldStop) stopAllService()
+        }
+    }
+
+    @Synchronized
+    private fun refreshSubscriptionInterface(groupId: String) {
+        if (!isRunning) return
+        try {
+            // Serialize with native reload on network handover; the core must still own this group.
+            synchronized(CoreServiceManager) {
+                val guid = MmkvManager.getSelectServer() ?: return
+                val selected = MmkvManager.decodeServerConfig(guid) ?: return
+                val desired by lazy { desiredAppRules(guid) }
+                val shouldReplace = SubscriptionRoutingRefresh.shouldReplace(
+                    isRunning, groupId, CoreServiceManager.runningVpnGroup(), selected.subscriptionId, appliedAppRules,
+                ) { desired }
+                if (!shouldReplace) return
+
+                // establish() keeps the previous interface usable if the new one cannot be created.
+                val (replacement, rules) = establishInterface(desired)
+                val previous = mInterface
+                mInterface = replacement
+                vpnProfileGuid = guid
+                try {
+                    val usedHevTun = tun2SocksService != null
+                    tun2SocksService?.stopTun2Socks()
+                    tun2SocksService = null
+                    CoreServiceManager.replaceVpnInterface(previous, replacement, guid, usedHevTun)
+                    runTun2socks()
+                    appliedAppRules = rules
+                } catch (e: Exception) {
+                    // Android has switched to the new interface; tear down the failed session.
+                    stopAllService()
+                    throw e
+                } finally {
+                    previous.close()
+                }
+            }
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "VPN subscription refresh group=$groupId: interface update failed (${e.javaClass.simpleName})")
+        }
+    }
+
+    private fun desiredAppRules(guid: String?): InterfaceAppRules =
+        InterfaceAppRules.from(SettingsManager.perAppProxySettings(guid), BuildConfig.APPLICATION_ID) { name ->
+            try {
+                packageManager.getApplicationInfo(name, 0)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
 
     override fun attachBaseContext(newBase: Context?) {
         val context = newBase?.let(AppLocaleManager::localizedContext)
@@ -155,8 +242,14 @@ class CoreVpnService : VpnService(), ServiceControl {
             return false
         }
 
-        runTun2socks()
-        return true
+        try {
+            runTun2socks()
+            return true
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "VPN startup: tunnel attach failed (${e.javaClass.simpleName})")
+            stopAllService()
+            return false
+        }
     }
 
     /**
@@ -164,37 +257,30 @@ class CoreVpnService : VpnService(), ServiceControl {
      * @return True if the VPN service was configured successfully, false otherwise.
      */
     private fun configureVpnService(): Boolean {
-        val builder = Builder()
-
-        // Configure network settings (addresses, routing and DNS)
-        configureNetworkSettings(builder)
-
-        // Configure app-specific settings (session name and per-app proxy)
-        vpnProfileGuid = MmkvManager.getSelectServer()
-        configurePerAppProxy(builder)
-
-        // Close the old interface since the parameters have been changed
+        val guid = MmkvManager.getSelectServer()
         try {
-            if (::mInterface.isInitialized) {
-                mInterface.close()
-            }
-        } catch (e: Exception) {
-            LogUtil.w(AppConfig.TAG, "Failed to close old interface", e)
-        }
-
-        // Configure platform-specific features
-        configurePlatformFeatures(builder)
-
-        // Create a new interface using the builder and save the parameters
-        try {
-            mInterface = builder.establish()!!
+            val (replacement, rules) = establishInterface(desiredAppRules(guid))
+            val previous = if (::mInterface.isInitialized) mInterface else null
+            mInterface = replacement
+            previous?.close()
+            vpnProfileGuid = guid
+            appliedAppRules = rules
             isRunning = true
             return true
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to establish VPN interface", e)
             stopAllService()
+            return false
         }
-        return false
+    }
+
+    private fun establishInterface(desired: InterfaceAppRules): Pair<ParcelFileDescriptor, InterfaceAppRules> {
+        val builder = Builder()
+        configureNetworkSettings(builder)
+        configurePlatformFeatures(builder)
+        val rules = configurePerAppProxy(builder, desired)
+        val descriptor = builder.establish() ?: error("VPN permission unavailable")
+        return descriptor to rules
     }
 
     /**
@@ -270,20 +356,17 @@ class CoreVpnService : VpnService(), ServiceControl {
      *
      * @param builder The VPN Builder to configure.
      */
-    private fun configurePerAppProxy(builder: Builder) {
-        val settings = SettingsManager.perAppProxySettings(vpnProfileGuid)
-        vpnAppSettings = settings
-        settings.vpnPackages(BuildConfig.APPLICATION_ID).forEach { packageName ->
+    private fun configurePerAppProxy(builder: Builder, desired: InterfaceAppRules): InterfaceAppRules {
+        val added = mutableSetOf<String>()
+        for (name in desired.packages) {
             try {
-                if (settings.useVpnAllowlist) {
-                    builder.addAllowedApplication(packageName)
-                } else {
-                    builder.addDisallowedApplication(packageName)
-                }
+                if (desired.allowlist) builder.addAllowedApplication(name) else builder.addDisallowedApplication(name)
+                added += name
             } catch (_: PackageManager.NameNotFoundException) {
-                // Subscription and manual lists can include apps not installed on this device.
+                // Package removed between the comparison and establishing the interface.
             }
         }
+        return InterfaceAppRules(desired.allowlist && added.isNotEmpty(), added)
     }
 
     /**
@@ -305,6 +388,7 @@ class CoreVpnService : VpnService(), ServiceControl {
         tun2SocksService?.startTun2Socks()
     }
 
+    @Synchronized
     private fun stopAllService(isForced: Boolean = true) {
 //        val configName = defaultDPreference.getPrefString(PREF_CURR_CONFIG_GUID, "")
 //        val emptyInfo = VpnNetworkInfo()
@@ -312,6 +396,7 @@ class CoreVpnService : VpnService(), ServiceControl {
 //        saveVpnNetworkInfo(configName, info)
         unlockStart()
         isRunning = false
+        refreshScope.coroutineContext.cancelChildren()
 
         tun2SocksService?.stopTun2Socks()
         tun2SocksService = null

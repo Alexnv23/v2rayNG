@@ -272,6 +272,7 @@ object CoreServiceManager {
      *
      * @return True if the core is running again.
      */
+    @Synchronized
     private fun reloadCore(): Boolean {
         if (isReloading) return false
         val service = getService() ?: return false
@@ -300,6 +301,21 @@ object CoreServiceManager {
             false
         } finally {
             isReloading = false
+        }
+    }
+
+    fun runningVpnGroup(): String? = currentConfig?.subscriptionId?.takeIf { currentVpnInterface != null && isRunning() }
+
+    /** Move the active daemon to its replacement Android interface without starting a service. */
+    @Synchronized
+    fun replaceVpnInterface(previous: ParcelFileDescriptor, replacement: ParcelFileDescriptor, guid: String, usedHevTun: Boolean) {
+        check(currentVpnInterface === previous && isRunning()) { "VPN core is no longer active" }
+        val service = getService() ?: error("VPN service is no longer active")
+        currentVpnInterface = replacement
+        if (!usedHevTun || !SettingsManager.isUsingHevTun()) {
+            // In native TUN mode the core reads the descriptor itself. HEV uses its own reader.
+            coreController.stopLoop()
+            launchCore(service, replacement, guid, isReload = true)
         }
     }
 

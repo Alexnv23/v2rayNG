@@ -427,12 +427,12 @@ object SettingsManager {
         return mode == null || mode == VPN
     }
 
-    fun perAppProxySettings(
-        vpnProfileGuid: String?,
-        manual: PerAppProxySettings? = MmkvManager.readManualPerAppSettings(),
-    ): PerAppProxySettings {
+    fun perAppProxySettings(vpnProfileGuid: String?): PerAppProxySettings =
+        MmkvManager.effectivePerAppSettings(subscriptionPerAppSettings(vpnProfileGuid))
+
+    internal fun subscriptionPerAppSettings(vpnProfileGuid: String?): PerAppProxySettings {
         return PerAppProxySettings.resolve(
-            manual = manual,
+            manual = null,
             selectedProfile = { vpnProfileGuid?.let(::decodeServerConfig) },
             subscriptionPackages = { id -> decodeSubscription(id)?.let(SnSubscriptionBypass::currentPackages).orEmpty() },
         )

@@ -108,6 +108,60 @@ class PerAppProxySettingsTest {
     }
 
     @Test
+    fun unusedLegacyDefaultsYieldOnlyToTheSelectedSubscriptionsRules() {
+        val store = mock<MMKV>()
+        whenever(store.containsKey(AppConfig.PREF_PER_APP_PROXY)).thenReturn(true)
+        whenever(store.decodeBool(AppConfig.PREF_PER_APP_PROXY, false)).thenReturn(false)
+        val first = PerAppProxySettings(true, true, setOf("test.one"))
+        val second = first.copy(packages = setOf("test.two"))
+        assertEquals(first, MmkvManager.effectivePerAppSettings(first, store))
+        assertEquals(second, MmkvManager.effectivePerAppSettings(second, store))
+        assertEquals(PerAppProxySettings(), MmkvManager.effectivePerAppSettings(PerAppProxySettings(), store))
+        assertEquals(PerAppProxySettings(), MmkvManager.readManualPerAppSettings(store))
+
+        whenever(store.decodeBool(AppConfig.PREF_PER_APP_PROXY, false)).thenReturn(true)
+        whenever(store.containsKey(AppConfig.PREF_PER_APP_PROXY_SET)).thenReturn(true)
+        whenever(store.decodeStringSet(AppConfig.PREF_PER_APP_PROXY_SET)).thenReturn(mutableSetOf("test.own"))
+        assertEquals(PerAppProxySettings(true, false, setOf("test.own")), MmkvManager.effectivePerAppSettings(first, store))
+    }
+
+    @Test
+    fun upgradeRespectsUsefulPreviousListsAndNewExplicitOptOuts() {
+        val store = mock<MMKV>()
+        val records = mutableMapOf<String, String>()
+        whenever(store.decodeString(any())).thenAnswer { records[it.getArgument<String>(0)] }
+        whenever(store.encode(any<String>(), any<String>())).thenAnswer {
+            records[it.getArgument(0)] = it.getArgument(1)
+            true
+        }
+        val automatic = PerAppProxySettings(true, true, setOf("test.bank"))
+        val unmanaged = PerAppProxySettings()
+        val saved = PerAppProxySettings(false, true, setOf("test.saved"))
+        // v1.3.15 records are retained for root, standalone and revoked/unknown subscriptions.
+        for (legacy in listOf(saved, unmanaged, PerAppProxySettings(true, true, emptySet()))) {
+            records["manual_per_app_proxy"] = JsonUtil.toJson(legacy)
+            assertEquals(automatic, MmkvManager.effectivePerAppSettings(automatic, store))
+            assertEquals(legacy, MmkvManager.effectivePerAppSettings(unmanaged, store))
+            assertEquals(legacy, MmkvManager.readManualPerAppSettings(store))
+        }
+        for (bypass in listOf(true, false)) {
+            val edited = saved.copy(enabled = true, bypass = bypass)
+            records["manual_per_app_proxy"] = JsonUtil.toJson(edited)
+            assertEquals(edited, MmkvManager.effectivePerAppSettings(automatic, store))
+        }
+        for (selected in listOf(saved, unmanaged, PerAppProxySettings(true, true, emptySet()))) {
+            assertTrue(MmkvManager.writeManualPerAppSettings(selected, store))
+            assertEquals(selected, MmkvManager.effectivePerAppSettings(automatic, store))
+        }
+        assertTrue(MmkvManager.writeManualPerAppSettings(null, store))
+        assertEquals(automatic, MmkvManager.effectivePerAppSettings(automatic, store))
+        assertEquals(unmanaged, MmkvManager.effectivePerAppSettings(unmanaged, store))
+        assertNull(MmkvManager.readManualPerAppSettings(store))
+        // The legacy record survives; resetting the new choice supersedes it.
+        assertTrue(records.containsKey("manual_per_app_proxy"))
+    }
+
+    @Test
     fun failedManualWritePreservesPreviousAutomaticMode() {
         val store = mock<MMKV>()
         assertFalse(MmkvManager.writeManualPerAppSettings(PerAppProxySettings(), store))

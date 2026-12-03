@@ -99,24 +99,25 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
 
     // Load and filter apps
     fun loadApps(context: Context) {
-        if (appsAll != null || isAppListLoading) return
+        if (isAppListLoading) return
 
         val applicationContext = context.applicationContext
         isAppListLoading = true
         launchLoading {
             try {
+                val observedWrite = lastWrite
+                observedWrite?.join()
                 val (settings, hasSubscriptionRules) = withContext(Dispatchers.IO) {
                     val guid = selectedVpnGuid()
-                    val automatic = SettingsManager.perAppProxySettings(guid, manual = null)
-                    (MmkvManager.readManualPerAppSettings() ?: automatic) to automatic.enabled
+                    val automatic = SettingsManager.subscriptionPerAppSettings(guid)
+                    MmkvManager.effectivePerAppSettings(automatic) to automatic.enabled
                 }
                 _canUseSubscription.value = hasSubscriptionRules
-                _settings.value = settings
-                val apps = withContext(Dispatchers.IO) {
-                    val list = AppManagerUtil.loadNetworkAppList(applicationContext)
-                    sortApps(list)
+                if (lastWrite === observedWrite) _settings.value = settings
+                val apps = appsAll ?: withContext(Dispatchers.IO) {
+                    AppManagerUtil.loadNetworkAppList(applicationContext)
                 }
-                appsAll = apps
+                appsAll = withContext(Dispatchers.Default) { sortApps(apps) }
                 _displayedApps.value = applyFilter(currentQuery)
             } catch (e: CancellationException) {
                 throw e

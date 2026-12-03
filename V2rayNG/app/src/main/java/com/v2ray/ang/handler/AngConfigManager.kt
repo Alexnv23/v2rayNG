@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.text.TextUtils
 import com.google.gson.JsonObject
+import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.core.CoreConfigManager
 import com.v2ray.ang.dto.SubscriptionUpdateResult
@@ -23,6 +24,7 @@ import com.v2ray.ang.fmt.V2rayNFmt
 import com.v2ray.ang.fmt.VlessFmt
 import com.v2ray.ang.fmt.VmessFmt
 import com.v2ray.ang.fmt.WireguardFmt
+import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
@@ -536,6 +538,11 @@ object AngConfigManager {
                 commitProfiles(configs, snapshot.guid, append = false)
             }
             if (!applied) return SubscriptionUpdateResult(skipCount = 1)
+            if (response.bypassHeaders != null) {
+                MessageHelper.sendSubscriptionRoutingChange(
+                    AngApplication.application, AppConfig.MSG_SUBSCRIPTION_ROUTING_UPDATED, snapshot.guid,
+                )
+            }
             val source = when {
                 response.mixedReserve -> "mixed"
                 ordinary != null -> "companion"

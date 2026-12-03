@@ -115,6 +115,7 @@ object AppConfig {
 
     /** Broadcast actions. */
     const val BROADCAST_ACTION_SERVICE = "$ANG_PACKAGE.action.service"
+    const val BROADCAST_SUBSCRIPTION_ROUTING = "$ANG_PACKAGE.action.subscription_routing"
     const val BROADCAST_ACTION_ACTIVITY = "$ANG_PACKAGE.action.activity"
     const val BROADCAST_ACTION_WIDGET_CLICK = "$ANG_PACKAGE.action.widget.click"
 
@@ -213,6 +214,8 @@ object AppConfig {
 
     const val MSG_SUB_UPDATE_START = 8
     const val MSG_SUB_UPDATE_CANCEL = 81
+    const val MSG_SUBSCRIPTION_ROUTING_UPDATED = 82
+    const val MSG_SUBSCRIPTION_REMOVED = 83
 
     /** Notification channel IDs and names. */
     // Use a new ID because Android does not let an app raise an existing channel's importance.

@@ -53,12 +53,7 @@ class TProxyService(
 //        LogUtil.i(AppConfig.TAG, "Config file created: ${configFile.absolutePath}")
         LogUtil.d(AppConfig.TAG, "HevSocks5Tunnel Config content:\n$configContent")
 
-        try {
-//            LogUtil.i(AppConfig.TAG, "TProxyStartService...")
-            TProxyStartService(configFile.absolutePath, vpnInterface.fd)
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "HevSocks5Tunnel exception: ${e.message}")
-        }
+        check(TProxyStartService(configFile.absolutePath, vpnInterface.fd)) { "Could not start HEV tunnel" }
     }
 
     private fun buildConfig(): String {

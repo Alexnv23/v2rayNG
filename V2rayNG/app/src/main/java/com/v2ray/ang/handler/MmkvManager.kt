@@ -12,6 +12,7 @@ import com.tencent.mmkv.MMKV
 import com.tencent.mmkv.MMKVHandler
 import com.tencent.mmkv.MMKVLogLevel
 import com.tencent.mmkv.MMKVRecoverStrategic
+import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID
 import com.v2ray.ang.AppConfig.PREF_IS_BOOTED
@@ -28,6 +29,7 @@ import com.v2ray.ang.dto.entities.SubscriptionCache
 import com.v2ray.ang.dto.entities.SubscriptionItem
 import com.v2ray.ang.dto.entities.WebDavConfig
 import com.v2ray.ang.enums.EConfigType
+import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
@@ -54,6 +56,7 @@ object MmkvManager {
     private const val KEY_SUB_IDS = "SUB_IDS"
     private const val KEY_WEBDAV_CONFIG = "WEBDAV_CONFIG"
     private const val KEY_MANUAL_PER_APP_PROXY = "manual_per_app_proxy"
+    private const val KEY_EXPLICIT_PER_APP_PROXY = "explicit_per_app_proxy"
 
     private val recoveryHandler = object : MMKVHandler {
         override fun onMMKVCRCCheckFail(mmapID: String) =
@@ -676,13 +679,19 @@ object MmkvManager {
      *
      * @param subid The subscription ID.
      */
-    fun removeSubscription(subid: String) = withSubscriptionLock {
-        subStorage.remove(subid)
-        val subsList = decodeSubsList()
-        subsList.remove(subid)
-        encodeSubsList(subsList)
-
-        removeServerViaSubid(subid)
+    fun removeSubscription(subid: String) {
+        val removed = withSubscriptionLock {
+            val existed = subStorage.containsKey(subid)
+            subStorage.remove(subid)
+            val subsList = decodeSubsList()
+            subsList.remove(subid)
+            encodeSubsList(subsList)
+            removeServerViaSubid(subid)
+            existed && !subStorage.containsKey(subid)
+        }
+        if (removed) {
+            MessageHelper.sendSubscriptionRoutingChange(AngApplication.application, AppConfig.MSG_SUBSCRIPTION_REMOVED, subid)
+        }
     }
 
     /**
@@ -1084,14 +1093,26 @@ object MmkvManager {
         return settingsStorage.decodeStringSet(key)
     }
 
-    internal fun readManualPerAppSettings(storage: MMKV = settingsStorage): PerAppProxySettings? {
-        val json = storage.decodeString(KEY_MANUAL_PER_APP_PROXY)
-        if (json != null) {
-            // An explicit return to automatic routing must also supersede settings from older installs.
-            if (json == "null") return null
-            return JsonUtil.fromJsonSafe(json, PerAppProxySettings::class.java) ?: PerAppProxySettings()
-        }
-        // An explicitly disabled switch or cleared package set in an older install is a manual choice.
+    internal fun effectivePerAppSettings(automatic: PerAppProxySettings, storage: MMKV = settingsStorage): PerAppProxySettings =
+        readManualPerAppSettings(storage, automatic.enabled) ?: automatic
+
+    internal fun readManualPerAppSettings(storage: MMKV = settingsStorage, hasSubscriptionRules: Boolean = false): PerAppProxySettings? {
+        val explicit = storage.decodeString(KEY_EXPLICIT_PER_APP_PROXY)
+        if (explicit != null) return decodeManualPerAppSettings(explicit)
+
+        val previous = storage.decodeString(KEY_MANUAL_PER_APP_PROXY)
+        val manual = if (previous == null) readLegacyPerAppSettings(storage) else decodeManualPerAppSettings(previous)
+        // Older releases could store disabled or empty defaults without any useful package selection.
+        // Keep those values for unmanaged profiles; an active custom list remains a manual choice.
+        return manual?.takeUnless { hasSubscriptionRules && (!it.enabled || it.packages.isEmpty()) }
+    }
+
+    private fun decodeManualPerAppSettings(json: String): PerAppProxySettings? {
+        if (json == "null") return null
+        return JsonUtil.fromJsonSafe(json, PerAppProxySettings::class.java) ?: PerAppProxySettings()
+    }
+
+    private fun readLegacyPerAppSettings(storage: MMKV): PerAppProxySettings? {
         fun legacySwitch(key: String): Boolean? = if (storage.containsKey(key)) storage.decodeBool(key, false) else null
         val packages = if (storage.containsKey(AppConfig.PREF_PER_APP_PROXY_SET)) {
             storage.decodeStringSet(AppConfig.PREF_PER_APP_PROXY_SET).orEmpty()
@@ -1104,10 +1125,9 @@ object MmkvManager {
     }
 
     internal fun writeManualPerAppSettings(settings: PerAppProxySettings?, storage: MMKV = settingsStorage): Boolean {
-        // Both the UI and the VPN daemon must observe all three choices from the same edit.
-        return storage.encode(KEY_MANUAL_PER_APP_PROXY, JsonUtil.toJson(settings))
+        // A single cross-process record distinguishes a new deliberate opt-out from historical defaults.
+        return storage.encode(KEY_EXPLICIT_PER_APP_PROXY, JsonUtil.toJson(settings))
     }
-
 
     /**
      * Encodes the start on boot setting.
