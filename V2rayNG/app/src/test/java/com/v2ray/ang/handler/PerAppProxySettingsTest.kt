@@ -147,7 +147,7 @@ class PerAppProxySettingsTest {
         for (bypass in listOf(true, false)) {
             val edited = saved.copy(enabled = true, bypass = bypass)
             records["manual_per_app_proxy"] = JsonUtil.toJson(edited)
-            assertEquals(edited, MmkvManager.effectivePerAppSettings(automatic, store))
+            assertEquals(edited, MmkvManager.effectivePerAppSettings(automatic, store) { it == "test.saved" })
         }
         for (selected in listOf(saved, unmanaged, PerAppProxySettings(true, true, emptySet()))) {
             assertTrue(MmkvManager.writeManualPerAppSettings(selected, store))
@@ -159,6 +159,37 @@ class PerAppProxySettingsTest {
         assertNull(MmkvManager.readManualPerAppSettings(store))
         // The legacy record survives; resetting the new choice supersedes it.
         assertTrue(records.containsKey("manual_per_app_proxy"))
+    }
+
+    @Test
+    fun anInheritedBypassListWithNoInstalledAppsYieldsToSubscriptionRules() {
+        val store = mock<MMKV>()
+        val inherited = PerAppProxySettings(true, true, setOf("test.gone", "test.returning"))
+        val automatic = PerAppProxySettings(true, true, setOf("ru.oneme.app"))
+
+        whenever(store.containsKey(AppConfig.PREF_PER_APP_PROXY)).thenReturn(true)
+        whenever(store.decodeBool(AppConfig.PREF_PER_APP_PROXY, false)).thenReturn(true)
+        whenever(store.containsKey(AppConfig.PREF_BYPASS_APPS)).thenReturn(true)
+        whenever(store.decodeBool(AppConfig.PREF_BYPASS_APPS, false)).thenReturn(true)
+        whenever(store.containsKey(AppConfig.PREF_PER_APP_PROXY_SET)).thenReturn(true)
+        whenever(store.decodeStringSet(AppConfig.PREF_PER_APP_PROXY_SET)).thenReturn(inherited.packages.toMutableSet())
+        assertEquals(automatic, MmkvManager.effectivePerAppSettings(automatic, store) { false })
+        assertEquals(inherited, MmkvManager.effectivePerAppSettings(automatic, store) { it == "test.returning" })
+
+        whenever(store.decodeString("manual_per_app_proxy")).thenReturn(JsonUtil.toJson(inherited))
+        assertEquals(automatic, MmkvManager.effectivePerAppSettings(automatic, store) { false })
+        val refreshed = automatic.copy(packages = automatic.packages + "test.new")
+        assertEquals(refreshed, MmkvManager.effectivePerAppSettings(refreshed, store) { false })
+        val noRules = PerAppProxySettings()
+        assertEquals(inherited, MmkvManager.effectivePerAppSettings(noRules, store) { error("Unexpected lookup") })
+
+        val allowlist = inherited.copy(bypass = false)
+        whenever(store.decodeString("manual_per_app_proxy")).thenReturn(JsonUtil.toJson(allowlist))
+        assertEquals(allowlist, MmkvManager.effectivePerAppSettings(automatic, store) { error("Unexpected lookup") })
+        for (explicit in listOf(inherited, inherited.copy(packages = emptySet()))) {
+            whenever(store.decodeString("explicit_per_app_proxy")).thenReturn(JsonUtil.toJson(explicit))
+            assertEquals(explicit, MmkvManager.effectivePerAppSettings(automatic, store) { error("Unexpected lookup") })
+        }
     }
 
     @Test

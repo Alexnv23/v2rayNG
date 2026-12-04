@@ -47,6 +47,7 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
     private var appsAll: List<AppInfo>? = null
     private var currentQuery = ""
     private var isAppListLoading = false
+    private var reloadPending = false
 
     // Blacklist operations
     fun toggle(packageName: String) {
@@ -99,7 +100,11 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
 
     // Load and filter apps
     fun loadApps(context: Context) {
-        if (isAppListLoading) return
+        if (isAppListLoading) {
+            // A refresh can finish after this load reads the old subscription rules.
+            reloadPending = true
+            return
+        }
 
         val applicationContext = context.applicationContext
         isAppListLoading = true
@@ -126,6 +131,10 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
                 toastError(R.string.toast_failure)
             } finally {
                 isAppListLoading = false
+                if (reloadPending) {
+                    reloadPending = false
+                    loadApps(applicationContext)
+                }
             }
         }
     }

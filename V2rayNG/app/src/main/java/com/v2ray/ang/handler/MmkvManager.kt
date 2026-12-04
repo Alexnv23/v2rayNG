@@ -1,6 +1,7 @@
 package com.v2ray.ang.handler
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1093,18 +1094,39 @@ object MmkvManager {
         return settingsStorage.decodeStringSet(key)
     }
 
-    internal fun effectivePerAppSettings(automatic: PerAppProxySettings, storage: MMKV = settingsStorage): PerAppProxySettings =
-        readManualPerAppSettings(storage, automatic.enabled) ?: automatic
+    internal fun effectivePerAppSettings(
+        automatic: PerAppProxySettings,
+        storage: MMKV = settingsStorage,
+        isPackageInstalled: (String) -> Boolean = ::isPerAppPackageInstalled,
+    ): PerAppProxySettings =
+        readManualPerAppSettings(storage, automatic.enabled, isPackageInstalled) ?: automatic
 
-    internal fun readManualPerAppSettings(storage: MMKV = settingsStorage, hasSubscriptionRules: Boolean = false): PerAppProxySettings? {
+    internal fun readManualPerAppSettings(
+        storage: MMKV = settingsStorage,
+        hasSubscriptionRules: Boolean = false,
+        isPackageInstalled: (String) -> Boolean = ::isPerAppPackageInstalled,
+    ): PerAppProxySettings? {
         val explicit = storage.decodeString(KEY_EXPLICIT_PER_APP_PROXY)
         if (explicit != null) return decodeManualPerAppSettings(explicit)
 
         val previous = storage.decodeString(KEY_MANUAL_PER_APP_PROXY)
         val manual = if (previous == null) readLegacyPerAppSettings(storage) else decodeManualPerAppSettings(previous)
-        // Older releases could store disabled or empty defaults without any useful package selection.
-        // Keep those values for unmanaged profiles; an active custom list remains a manual choice.
-        return manual?.takeUnless { hasSubscriptionRules && (!it.enabled || it.packages.isEmpty()) }
+        if (manual == null || !hasSubscriptionRules) return manual
+        if (!manual.enabled || manual.packages.isEmpty()) return null
+        // A pre-1.3.16 bypass list containing only removed apps has no effect on this device.
+        // Keep the saved list for unmanaged profiles and keep restrictive allowlists intact.
+        return manual.takeUnless { it.bypass && it.packages.none(isPackageInstalled) }
+    }
+
+    private fun isPerAppPackageInstalled(packageName: String): Boolean = try {
+        AngApplication.application.packageManager.getApplicationInfo(packageName, 0)
+        true
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    } catch (e: RuntimeException) {
+        // A temporarily unavailable package manager cannot confirm the app was removed.
+        LogUtil.w(TAG, "Unable to check installed apps for a legacy bypass list", e)
+        true
     }
 
     private fun decodeManualPerAppSettings(json: String): PerAppProxySettings? {

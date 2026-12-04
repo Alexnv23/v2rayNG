@@ -1,5 +1,9 @@
 package com.v2ray.ang.ui.perappproxy
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
 import androidx.annotation.StringRes
@@ -39,8 +43,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
 import com.v2ray.ang.dto.AppInfo
 import com.v2ray.ang.extension.toastInfo
@@ -69,9 +75,24 @@ class PerAppProxyActivity : BaseComponentActivity() {
 
     private val viewModel: PerAppProxyViewModel by viewModels()
 
+    private val subscriptionUpdates = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            viewModel.loadApps(context)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        ContextCompat.registerReceiver(
+            this, subscriptionUpdates, IntentFilter(AppConfig.BROADCAST_SUBSCRIPTION_ROUTING),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         viewModel.loadApps(this)
+    }
+
+    override fun onStop() {
+        unregisterReceiver(subscriptionUpdates)
+        super.onStop()
     }
 
     private fun closeAfterEdits() {

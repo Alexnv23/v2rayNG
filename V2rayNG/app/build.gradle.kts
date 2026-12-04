@@ -13,7 +13,7 @@ android {
         applicationId = "com.supernet.app"
         minSdk = 24
         targetSdk = 37
-        versionCode = 21
+        versionCode = 22
         versionName = "1.3.16"
 
         val abiFilterList = (properties["ABI_FILTERS"] as? String)?.split(';')
